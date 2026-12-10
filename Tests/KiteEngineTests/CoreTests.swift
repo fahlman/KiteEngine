@@ -1,0 +1,203 @@
+import Foundation
+import Testing
+@testable import KiteEngine
+
+@Suite struct ConfigurationTests {
+    @Test func defaultsAndValidation() throws {
+        let configuration = try Configuration().validated()
+        #expect(configuration.records.isEmpty)
+        #expect(configuration.networkPolicy == .followCurrent)
+        #expect(!configuration.backgroundUpdatesRequested)
+        var invalid = configuration; invalid.updateIntervalSeconds = 59
+        #expect(throws: DDNSError.self) { try invalid.validated() }
+        var duplicate = configuration; duplicate.records = [record(), record()]
+        #expect(throws: DDNSError.self) { try duplicate.validated() }
+    }
+    @Test func namesAndIDNA() throws {
+        #expect(try DNSName.normalize("HOME.Example.COM.") == "home.example.com")
+        #expect(try DNSName.normalize("bücher.example") == "xn--bcher-kva.example")
+        for name in ["", "a..com", "bad/name.com", "user@example.com", "example.com?x", "-bad.example"] {
+            #expect(throws: DDNSError.self) { try DNSName.normalize(name) }
+        }
+    }
+    @Test func binaryPersistenceAndUnknownSchemaPreserved() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var config = Configuration(); config.records = [record()]
+        try store.save(config)
+        let url = directory.appending(path: "Configuration.plist")
+        #expect(try Data(contentsOf: url).starts(with: Data("bplist00".utf8)))
+        #expect(try store.configuration() == config)
+        config.schemaVersion = 99
+        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+        let future = try encoder.encode(config); try future.write(to: url)
+        #expect(throws: DDNSError.self) { try store.configuration() }
+        #expect(try Data(contentsOf: url) == future)
+    }
+    @Test func designatedNetworkPersistsAndNeedsARouter() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var config = Configuration()
+        config.networkPolicy = .designated(NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff"))
+        try store.save(config)
+        #expect(try store.configuration() == config)
+        config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
+        #expect(throws: DDNSError.self) { try config.validated() }
+    }
+    @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let url = directory.appending(path: "Status.plist")
+        var status = UpdateStatus()
+        status.summary = .stopped(.paused(.awayFromDesignatedNetwork))
+        status.outcomes = [RecordOutcome(id: UUID(), result: .notCompleted(.rateLimited(Date(timeIntervalSince1970: 1_000))))]
+        try store.save(status)
+        let saved = try store.status()
+        #expect(saved.summary == status.summary && saved.outcomes == status.outcomes)
+
+        // A version 1 file from a development build saved English sentences. It
+        // reads as no status, and the next check replaces it.
+        let older: [String: Any] = ["schemaVersion": 1, "summary": "Add a token and DNS records to get started.", "outcomes": [Any]()]
+        try PropertyListSerialization.data(fromPropertyList: older, format: .binary, options: 0).write(to: url)
+        let replaced = try store.status()
+        #expect(replaced.summary == .gettingStarted && replaced.outcomes.isEmpty)
+        // A newer version's file is kept and not read.
+        var newer = status; newer.schemaVersion = UpdateStatus.currentSchema + 1
+        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+        let future = try encoder.encode(newer); try future.write(to: url)
+        #expect(throws: DDNSError.unsupportedSchema) { try store.status() }
+        #expect(try Data(contentsOf: url) == future)
+    }
+
+    @Test func blockedScheduleDoesNotPollAnExpiredDueDate() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let configuration = Configuration()
+        var status = UpdateStatus()
+        status.nextDue = now.addingTimeInterval(-60)
+        status.blockedRevision = configuration.revision
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 300)
+        status.cooldownUntil = now.addingTimeInterval(7_200)
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 7_200)
+        status.blockedRevision = nil
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 7_200)
+        status.cooldownUntil = nil
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+    }
+}
+
+@Suite struct AddressTests {
+    @Test func publicFamiliesAndCanonicalComparison() throws {
+        #expect(try IPAddress("2606:4700::1111", type: .AAAA) == IPAddress("2606:4700:0:0:0:0:0:1111", type: .AAAA))
+        for address in ["127.0.0.1", "10.0.0.1", "100.64.0.1", "192.0.2.1", "198.18.0.1", "203.0.113.1", "224.0.0.1", "8.8.8.8 1.1.1.1", ""] {
+            #expect(throws: DDNSError.self) { try IPAddress(address, type: .A) }
+        }
+        for address in ["::", "::1", "::ffff:8.8.8.8", "fe80::1%en0", "fc00::1", "2001:db8::1", "3fff::1", "ff02::1"] {
+            #expect(throws: DDNSError.self) { try IPAddress(address, type: .AAAA) }
+        }
+        #expect(throws: DDNSError.self) { try IPAddress("8.8.8.8", type: .AAAA) }
+    }
+    @Test func discoveryNeverSendsCredentials() async throws {
+        let http = FixtureTransport([.success(HTTPResponse(data: Data(" 1.1.1.1\n".utf8)))])
+        let result = try await IPDiscovery(transport: http).address(for: .A, context: PassContext())
+        #expect(result.text == "1.1.1.1")
+        let requests = await http.requests
+        #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(requests.first?.url?.host() == "api.ipify.org")
+    }
+}
+
+@Suite struct CloudflareTests {
+    @Test(arguments: [0, 1]) func missingRecordNeverWrites(pages: Int) async throws {
+        let data = Data("{\"success\":true,\"result\":[],\"result_info\":{\"page\":1,\"total_pages\":\(pages),\"count\":0,\"total_count\":0}}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: data))])
+        await #expect(throws: DDNSError.recordMissing) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+
+    @Test(arguments: [false, true]) func unchangedAndPreviewNeverWrite(dryRun: Bool) async throws {
+        let http = FixtureTransport([.success(list(content: dryRun ? "8.8.8.8" : "1.1.1.1"))])
+        let outcome = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: dryRun, context: PassContext())
+        #expect(outcome.kind == (dryRun ? .preview : .unchanged))
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    @Test func mutationOnlyContainsContent() async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .success(single(content: "1.1.1.1"))])
+        let result = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        #expect(result.kind == .updated)
+        let requests = await http.requests
+        #expect(requests.map(\.httpMethod) == ["GET", "PATCH"])
+        let body = try #require(requests.last?.httpBody)
+        let object = try JSONSerialization.jsonObject(with: body)
+        let payload = try #require(object as? [String: String])
+        #expect(payload == ["content": "1.1.1.1"])
+    }
+    @Test func multipleMatchesAcrossPagesNeverWrite() async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8", page: 1, pages: 2, total: 2)), .success(list(content: "8.8.8.8", page: 2, pages: 2, total: 2))])
+        await #expect(throws: DDNSError.tooManyRecords) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+    @Test func mutationTimeoutReadsBackBeforeRetry() async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.timedOut)), .success(single(content: "1.1.1.1"))])
+        let result = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        #expect(result.kind == .updated)
+        #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH", "GET"])
+    }
+    @Test func changedContextPreventsMutation() async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8"))])
+        let gate = ContextGate()
+        let context = PassContext { try await gate.check() }
+        await #expect(throws: DDNSError.networkChanged) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: context)
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    @Test func serverCooldownIsNotClampedToLocalRetryLimit() throws {
+        do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
+        catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
+    }
+}
+
+@Suite struct ProcessLockTests {
+    @Test func anotherProcessCannotEnterAndCrashReleasesLock() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        // The KiteEngineTestLockHolder tool is built next to this test bundle.
+        let holder = Bundle(for: TestBundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "KiteEngineTestLockHolder")
+        let process = Process(); let output = Pipe(); let input = Pipe()
+        process.executableURL = holder
+        process.arguments = [directory.appending(path: "Run.lock").path]
+        process.standardOutput = output; process.standardInput = input
+        try process.run()
+        defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
+        #expect(output.fileHandleForReading.readData(ofLength: 2) == Data("L\n".utf8))
+        #expect(throws: DDNSError.busy) { try store.lock() }
+        kill(process.processIdentifier, SIGKILL); process.waitUntilExit()
+        let acquired = try store.lock()
+        withExtendedLifetime(acquired) {}
+    }
+}
+
+private final class TestBundleMarker {}
+
+private actor ContextGate {
+    var calls = 0
+    func check() throws { calls += 1; if calls > 1 { throw DDNSError.networkChanged } }
+}
+private actor FixtureTransport: HTTPTransport {
+    var replies: [Result<HTTPResponse, any Error>]
+    var requests: [URLRequest] = []
+    init(_ replies: [Result<HTTPResponse, any Error>]) { self.replies = replies }
+    func send(_ request: URLRequest, limit: Int) throws -> HTTPResponse {
+        requests.append(request)
+        guard !replies.isEmpty else { throw DDNSError.invalidResponse }
+        return try replies.removeFirst().get()
+    }
+}
