@@ -7,7 +7,8 @@ interface, without Kite's menu bar design.
 
 ## What it does
 
-- Finds the Mac's public IPv4 and IPv6 addresses.
+- Finds the Mac's public IPv4 and IPv6 addresses with ipify (`api.ipify.org`
+  and `api6.ipify.org`), without sending it any credentials.
 - Finds each configured record in its Cloudflare zone and changes only its
   address, and only when the address has changed. It never creates or deletes
   records. A dry run reports what would change without changing anything.
@@ -18,14 +19,16 @@ interface, without Kite's menu bar design.
 - Keeps settings and status as property lists in a folder your app chooses.
 
 Your app supplies the interface, the folder, and a zone-scoped Cloudflare API
-token with DNS editing permission. The engine stores no credentials. Results and
-problems come back as typed values (`UpdateStatus` and `DDNSError`), never
-sentences, so your app can describe them in the user's language.
+token with DNS editing permission. The engine stores no credentials, and it
+contacts only ipify and Cloudflare's API. Results and problems come back as
+typed values (`UpdateStatus` and `DDNSError`), never sentences, so your app can
+describe them in the user's language.
 
 ## Requirements
 
 macOS 27.2.1 or later on Apple silicon, built with Xcode 27.2. The package has
-no dependencies.
+no dependencies. In a sandboxed app, the engine needs outgoing network access
+(`com.apple.security.network.client`).
 
 ## Using it
 
@@ -59,6 +62,10 @@ let status = try await coordinator.check(manual: true)
 ```
 
 `status.scheduledDelay(configuration:)` says when the next check is due.
+
+When the Mac goes to sleep, call `network.setSleeping(true)` and then
+`coordinator.cancel()`. That stops a running pass, and checks make no requests
+until you call `network.setSleeping(false)` after the Mac wakes.
 
 ## Status
 
