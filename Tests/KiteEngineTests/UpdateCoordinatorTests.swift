@@ -6,6 +6,34 @@ import KiteEngine
 /// `UpdateCoordinator` with every outside part replaced.
 @Suite struct UpdateCoordinatorTests {
     enum CredentialProblem: Sendable { case missing, rejected }
+    enum OlderGuard: Sendable, CaseIterable { case none, cooldown, credentialBlock, dueDate }
+
+    /// A status file from a version 1 development build still holds back a scheduled
+    /// check: only its sentences are dropped (Codex-F1 on fahlman/Kite#5). With no
+    /// guard in it, the check runs and replaces the file.
+    @Test(arguments: OlderGuard.allCases)
+    func olderStatusKeepsItsSchedulingGuards(_ held: OlderGuard) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var older = StatusVersion1(configurationRevision: pass.configuration.revision)
+        switch held {
+        case .none: break
+        case .cooldown: older.cooldownUntil = pass.now.addingTimeInterval(3_600)
+        case .credentialBlock: older.blockedRevision = pass.configuration.revision
+        case .dueDate: older.nextDue = pass.now.addingTimeInterval(120)
+        }
+        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+        try encoder.encode(older).write(to: pass.directory.appending(path: "Status.plist"))
+
+        _ = try await pass.coordinator().check()
+        let checked = try pass.store.status()
+        if held == .none {
+            #expect(await !pass.services.requests.isEmpty)
+            #expect(checked.lastCheck == pass.now && checked.schemaVersion == UpdateStatus.currentSchema)
+        } else {
+            #expect(await pass.services.requests.isEmpty)
+            #expect(checked.lastCheck == nil)
+        }
+    }
 
     @Test func cooldownStopsScheduledAndManualChecks() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
@@ -144,6 +172,18 @@ import KiteEngine
 private let one = "one.example.com"
 private let two = "two.example.com"
 private func cloudflareID(_ name: String) -> String { String(repeating: name == one ? "b" : "c", count: 32) }
+
+/// `Status.plist` as version 1 development builds wrote it (fahlman/Kite#2 at
+/// `fbd16e8`): English sentences, and the scheduling fields under the names used today.
+private struct StatusVersion1: Encodable {
+    var schemaVersion = 1
+    var configurationRevision: UUID?
+    var nextDue: Date?
+    var cooldownUntil: Date?
+    var blockedRevision: UUID?
+    var summary = "Add a token and DNS records to get started."
+    var outcomes: [String] = []
+}
 
 /// A coordinator's surroundings: a temporary store holding two enabled A records,
 /// a token, an eligible network, fake services and a fixed clock.

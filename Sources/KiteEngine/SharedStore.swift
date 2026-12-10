@@ -16,13 +16,32 @@ public struct SharedStore: Sendable {
     }
     public func status() throws -> UpdateStatus {
         guard let data = try read("Status.plist") else { return UpdateStatus() }
-        // The next check rebuilds the status, so a file from an older version is
-        // replaced rather than migrated. A cooldown or block it held is lost, which
-        // costs at most one extra check. A newer version's file is kept.
+        // A newer version's file is kept and not read.
         let version = try decode(SchemaVersion.self, from: data).schemaVersion
-        if version < UpdateStatus.currentSchema { return UpdateStatus() }
+        if version < UpdateStatus.currentSchema { return olderStatus(data) }
         guard version == UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
         return try decode(UpdateStatus.self, from: data)
+    }
+    /// A file from an older version saved its summary and outcomes as English sentences,
+    /// which aren't read; the next check replaces them. Its scheduling guards are kept,
+    /// because every check must honor them: a server cooldown, a credential or settings
+    /// block, and the due date of the settings it last checked (Codex-F1, fahlman/Kite#5).
+    /// If even those can't be read, the file reads as no status.
+    private func olderStatus(_ data: Data) -> UpdateStatus {
+        var status = UpdateStatus()
+        guard let guards = try? decode(SchedulingGuards.self, from: data) else { return status }
+        status.configurationRevision = guards.configurationRevision
+        status.nextDue = guards.nextDue
+        status.cooldownUntil = guards.cooldownUntil
+        status.blockedRevision = guards.blockedRevision
+        return status
+    }
+    /// The fields that every status version so far saves with the same names and types.
+    private struct SchedulingGuards: Decodable {
+        var configurationRevision: UUID?
+        var nextDue: Date?
+        var cooldownUntil: Date?
+        var blockedRevision: UUID?
     }
     public func save(_ configuration: Configuration) throws { try write(configuration.validated(), "Configuration.plist") }
     public func save(_ status: UpdateStatus) throws { try write(status, "Status.plist") }

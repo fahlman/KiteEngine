@@ -58,8 +58,8 @@ import Testing
         let saved = try store.status()
         #expect(saved.summary == status.summary && saved.outcomes == status.outcomes)
 
-        // A version 1 file from a development build saved English sentences. It
-        // reads as no status, and the next check replaces it.
+        // A version 1 file from a development build saved English sentences, which
+        // aren't read. UpdateCoordinatorTests checks the scheduling guards it keeps.
         let older: [String: Any] = ["schemaVersion": 1, "summary": "Add a token and DNS records to get started.", "outcomes": [Any]()]
         try PropertyListSerialization.data(fromPropertyList: older, format: .binary, options: 0).write(to: url)
         let replaced = try store.status()
