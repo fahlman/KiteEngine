@@ -21,8 +21,8 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
 
 - **Kind:** a library. It is a standalone Swift package with `Package.swift` at
   the repository root, and it builds no app, so it has no Xcode project.
-- **Names:** repository and package `KiteEngine`, on GitHub as the private
-  repository `fahlman/KiteEngine`. The library product and its module are also
+- **Names:** repository and package `KiteEngine`, on GitHub as
+  `fahlman/KiteEngine`. The library product and its module are also
   `KiteEngine`. The test target is `KiteEngineTests`. `KiteEngineTestLockHolder`
   is a test-only tool that the lock test runs as a second process; it is not a
   product, so packages that use KiteEngine never build it.
@@ -41,10 +41,13 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
 - **Product rules:** Kite's `PLAN.md` and `REPO_AGENTS.md` in fahlman/Kite own
   the update behavior and its safeguards. Change them together with this
   package's behavior.
-- **Licensing:** private, with no license file. Kite's profile records "no
-  open-source license", but in chat on 2026-12-09 Ryan described Kite as one of
-  his open-source projects. Publishing or licensing this package needs Ryan's
-  decision first.
+- **Licensing:** MIT, in `LICENSE`, with "Copyright (c) 2026 Ryan Fahlsing".
+  Ryan decided that this package is published on GitHub under the MIT license,
+  while the Kite app's code stays private
+  ([decision](https://github.com/fahlman/KiteEngine/issues/1#issuecomment-7663246975)).
+  [fahlman/KiteEngine#3](https://github.com/fahlman/KiteEngine/issues/3) tracks
+  the steps to publish it. Any other licensing or publishing change, such as
+  another license or a release, still needs Ryan's decision first.
 - **Users:** Kite, which pins an exact reviewed commit of this package.
 - **Dependencies:** none.
 
