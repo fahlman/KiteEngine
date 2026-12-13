@@ -2,7 +2,8 @@
 
 ## Status and owning documents
 
-Bootstrap. The engine's code moves here from Kite in
+Active. The engine's code moved here from Kite's `KiteCore` (fahlman/Kite at
+`23200655c2e9b5ecd8247c0709bd737f4c23fe26`) in
 [fahlman/KiteEngine#1](https://github.com/fahlman/KiteEngine/issues/1), which
 [fahlman/Kite#14](https://github.com/fahlman/Kite/issues/14) coordinates.
 
@@ -22,8 +23,9 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
   the repository root, and it builds no app, so it has no Xcode project.
 - **Names:** repository and package `KiteEngine`, on GitHub as the private
   repository `fahlman/KiteEngine`. The library product and its module are also
-  `KiteEngine`. The first PR records the test target's name and the test-only
-  tool's name.
+  `KiteEngine`. The test target is `KiteEngineTests`. `KiteEngineTestLockHolder`
+  is a test-only tool that the lock test runs as a second process; it is not a
+  product, so packages that use KiteEngine never build it.
 - **Primary checkout:** `/Users/ryan/Developer/KiteEngine`.
 - **Scope:** what Kite's shared core did, apart from Kite's own identity: check
   settings, find the Mac's public addresses, decide and make Cloudflare record
@@ -45,6 +47,34 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
   decision first.
 - **Users:** Kite, which pins an exact reviewed commit of this package.
 - **Dependencies:** none.
+
+## Structure
+
+The package is one module. Each file owns one area:
+
+| File | Owns |
+| --- | --- |
+| `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
+| `Status.swift` | The saved status, each record's outcome, and when the next check is due |
+| `SharedStore.swift` | Saving settings and status in the host's folder, and the cross-process lock |
+| `CloudflareClient.swift` | Cloudflare requests: the token check, finding the one matching record, and changing its content |
+| `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |
+| `IPAddress.swift` | Which addresses count as public |
+| `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
+| `UpdateCoordinator.swift` | Running one pass at a time and deciding each record's update |
+
+- The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
+  app lifecycle, or any host's identity, App Group, Keychain group or XPC
+  service.
+- **Saved formats:** settings (`Configuration.plist`, schema 1) and status
+  (`Status.plist`, schema 2) are binary property lists that installed copies of
+  Kite already hold. Change them only with a new schema version and a migration
+  that Kite's plan approves.
+- **Public interface:** Kite uses only the public interface. When you change it
+  on purpose, say so in the PR and update Kite in step.
+- **Tests:** `UpdateCoordinatorTests.swift` and `Fixtures.swift` import
+  `KiteEngine` plainly, so the compiler limits them to the public interface. The
+  other tests use `@testable import` because they check internal parts.
 
 ## Platform and toolchain
 
@@ -77,8 +107,17 @@ comes with a newer stable Xcode, together with Kite.
 
 ## Build, test, and release commands
 
-Pending bootstrap. The first PR, fahlman/KiteEngine#1, adds the package and
-replaces this section with the exact build and test commands.
+Run these from the repository root. `swift` must be `/usr/bin/swift`, which runs
+the Xcode chosen with `xcode-select`: `swift --version` must report
+`swiftlang-6.4.2.1.9`, and `TOOLCHAINS` must be unset. Build output stays in
+`.build/`.
+
+| Purpose | Command |
+| --- | --- |
+| Build the library and the test tool | `swift build` |
+| Run all tests | `swift test` |
+
+`swift test` builds everything it needs first, including the test tool.
 
 - **Automated GitHub checks:** none. No runner has macOS 27.2.1 and Xcode 27.2,
   so the local commands are required.
