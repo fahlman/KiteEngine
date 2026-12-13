@@ -110,12 +110,13 @@ actor Updates {
         let fresh = networkChangePending
         var delay: TimeInterval = 60
         do {
+            let asked = Date.now                      // before the coordinator reads its clock
             let status = try await coordinator.check(freshContext: fresh)
             guard !Task.isCancelled else { return }   // a newer request replaced this one
             delay = status.scheduledDelay(configuration: try store.configuration())
-            if fresh, let until = status.cooldownUntil, until > .now {
-                // A server cooldown stopped this check. The change stays pending,
-                // and the next check comes when the cooldown ends.
+            if fresh, let until = status.cooldownUntil, until > asked {
+                // A server cooldown held this check back or stopped it. The change
+                // stays pending, and the next check comes when the cooldown ends.
                 delay = max(1, until.timeIntervalSinceNow)
             } else if fresh {
                 networkChangePending = false
