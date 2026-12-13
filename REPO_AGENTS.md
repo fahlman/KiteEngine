@@ -98,13 +98,14 @@ Checked on 2026-12-09 on Apple's and Swift's release pages:
 | Minimum deployment target | macOS 27.2.1 |
 | Architectures | `arm64` only |
 
-**Compiler exception.** KiteEngine builds into Kite, which ships through the Mac
-App Store. Swift.org's
-[package installer page](https://www.swift.org/install/macos/package_installer/)
-says App Store submissions must be built with the Swift that ships inside Xcode.
-So, like Kite, this package uses Xcode 27.2's Swift 6.4.2 and not Swift.org's
-6.4.3. Ryan decided this exception for Kite on 2026-12-05
-([fahlman/Kite#2](https://github.com/fahlman/Kite/pull/2#issuecomment-7433981067)).
+**Compiler exception.** For a project that builds no app, the shared rules call
+for the newest Swift, which is Swift.org's 6.4.3. This package stays on Xcode
+27.2's Swift 6.4.2, because it exists to be built into Mac apps, and the shared
+rules have a Mac app use the Swift that comes with the newest Xcode. Kite builds
+it with that compiler, so the commands below check the package with Kite's
+compiler. Ryan decided on 2026-12-13 that packages built into his Mac apps use
+the same Swift as the apps
+([decision](https://github.com/fahlman/KiteEngine/pull/5#issuecomment-7664470677)).
 Don't select a toolchain with `-toolchain` or `TOOLCHAINS`. A compiler upgrade
 comes with a newer stable Xcode, together with Kite.
 
