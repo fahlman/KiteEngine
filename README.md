@@ -38,34 +38,119 @@ Add the package pinned to an exact commit:
 .package(url: "https://github.com/fahlman/KiteEngine.git", revision: "<commit>")
 ```
 
-Then save the settings and let the coordinator run passes:
+Your app owns the engine's objects and decides when checks run. This sketch
+follows Kite's own app:
 
 ```swift
+import Foundation
 import KiteEngine
 
-// Your app chooses the folder for settings and status, and keeps the token.
-let store = try SharedStore(directory: folder)
-var settings = try store.configuration()
+actor Updates {
+    private let store: SharedStore
+    private let network: NetworkObserver
+    private let coordinator: UpdateCoordinator
+    private var scheduled: Task<Void, Never>?
+
+    init(folder: URL) throws {
+        // Your app chooses the folder for settings and status, and keeps the token.
+        let store = try SharedStore(directory: folder)
+        let network = NetworkObserver()
+        self.store = store; self.network = network
+        coordinator = UpdateCoordinator(
+            store: store, network: network, role: .app,
+            dependencies: .init(token: { try readToken() }),
+            ownership: { true })            // whether this process may update now
+    }
+
+    /// The first check runs when the first network path arrives.
+    func start() async {
+        await network.start { [weak self] in await self?.networkChanged() }
+    }
+
+    /// Call with true when the Mac goes to sleep, and with false after it wakes.
+    func setSleeping(_ sleeping: Bool) async {
+        await network.setSleeping(sleeping)
+    }
+
+    /// Replaces the records, then checks them.
+    func save(_ records: [RecordConfiguration]) async throws {
+        scheduled?.cancel()
+        defer { schedule(after: 1) }        // checks resume even if saving fails
+        await coordinator.cancel()
+        do {
+            let lock = try store.lock()     // DDNSError.busy while another process checks
+            defer { withExtendedLifetime(lock) {} }
+            var settings = try store.configuration()
+            settings.records = records
+            settings.revision = UUID()
+            try store.save(settings)
+        }
+    }
+
+    private func networkChanged() async {
+        scheduled?.cancel()
+        await coordinator.cancel()          // a running pass belongs to the old network
+        schedule(after: 1, freshContext: true)
+    }
+
+    private func schedule(after seconds: TimeInterval, freshContext: Bool = false) {
+        scheduled?.cancel()
+        scheduled = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            await self?.check(freshContext: freshContext)
+        }
+    }
+
+    private func check(freshContext: Bool) async {
+        var delay: TimeInterval = 60
+        do {
+            let status = try await coordinator.check(freshContext: freshContext)
+            delay = status.scheduledDelay(configuration: try store.configuration())
+            // Show `status` in your interface.
+        } catch {
+            // Show `DDNSError(error)` in your interface, and try again in a minute.
+        }
+        // A newer request that replaced this one has its own schedule.
+        if !Task.isCancelled { schedule(after: delay) }
+    }
+}
+```
+
+Start it, then save the records your user enters:
+
+```swift
+let updates = try Updates(folder: folder)
+await updates.start()
 var record = RecordConfiguration()
 record.zoneID = zoneID              // the zone's 32-character ID
 record.name = "home.example.com"    // an existing A record
-settings.records = [record]
-try store.save(settings)
-
-let network = NetworkObserver()
-let coordinator = UpdateCoordinator(
-    store: store, network: network, role: .app,
-    dependencies: .init(token: { try readToken() }),
-    ownership: { true })            // whether this process may update now
-await network.start { _ = try? await coordinator.check() }  // after network changes
-let status = try await coordinator.check(manual: true)
+try await updates.save([record])
 ```
 
-`status.scheduledDelay(configuration:)` says when the next check is due.
+The example keeps the engine's rules for your app:
 
-When the Mac goes to sleep, call `network.setSleeping(true)` and then
-`coordinator.cancel()`. That stops a running pass, and checks make no requests
-until you call `network.setSleeping(false)` after the Mac wakes.
+- **Check outside the network callback.** While your callback runs for a network
+  change, the observer takes in no newer one, so a check run inside it could
+  still write the previous connection's address. The callback only stops the
+  running pass and schedules a check with `freshContext: true`, which runs even if
+  the next check isn't due yet.
+- **Capture weakly.** The observer keeps your callback. A callback that strongly
+  holds the observer, the coordinator (which keeps the observer) or your own
+  object keeps them all alive.
+- **Wait for the network.** `start(onChange:)` returns before the first network
+  path arrives, and that path arrives as the first change. A check before then
+  finds no connection.
+- **Edit settings under the lock, with a new revision.** Hold `store.lock()` from
+  reading the settings to saving them, so no pass runs meanwhile, in this process
+  or another. The new `revision` keeps a block or due date saved for the old
+  settings from holding back the new ones. `lock()` throws `DDNSError.busy`
+  while another process checks; try again shortly. Check after the lock is
+  released.
+- **Schedule the next check** with `status.scheduledDelay(configuration:)`.
+
+When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
+network change, which stops a running pass. Checks make no requests until
+`setSleeping(false)` after the Mac wakes.
 
 ## Status
 

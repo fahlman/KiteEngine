@@ -49,6 +49,13 @@ public actor UpdateCoordinator {
     public func cancel() async {
         let task = active; task?.cancel(); _ = try? await task?.value
     }
+    /// Runs a pass and returns the status it saved. While a pass is running, this
+    /// waits for that one instead. A server cooldown always applies.
+    /// - Parameters:
+    ///   - manual: the user asked, so it runs even if the settings are blocked or
+    ///     the next check isn't due yet.
+    ///   - freshContext: the network changed, so it runs even if the next check
+    ///     isn't due yet.
     public func check(manual: Bool = false, freshContext: Bool = false) async throws -> UpdateStatus {
         if let active { return try await active.value }
         let task = Task {

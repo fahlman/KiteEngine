@@ -16,6 +16,15 @@ public actor NetworkObserver: NetworkEligibility {
     public init() {}
     deinit { monitor.cancel(); pathUpdates?.cancel() }
 
+    /// Starts watching the network. It returns before the first network path
+    /// arrives; that path arrives as the first change.
+    ///
+    /// `onChange` runs after each network change and after `setSleeping(_:)`. While
+    /// it runs for a network change, the observer takes in no newer one, so a check
+    /// run inside it could still write the previous connection's address. Have it
+    /// stop the running pass and schedule a check with `freshContext: true` to run
+    /// later, outside it. The observer keeps `onChange`, so capture your objects
+    /// weakly.
     public func start(onChange: @escaping @Sendable () async -> Void) {
         self.onChange = onChange
         // A task per update could reach this actor out of order and leave a stale
