@@ -176,7 +176,11 @@ network change, which stops a running pass. Checks make no requests until
 
 ## Status
 
-The repository is private and has no license. The engine's code moved here from
-Kite in [fahlman/KiteEngine#1](https://github.com/fahlman/KiteEngine/issues/1),
+The engine's code moved here from Kite in
+[fahlman/KiteEngine#1](https://github.com/fahlman/KiteEngine/issues/1),
 coordinated by [fahlman/Kite#14](https://github.com/fahlman/Kite/issues/14). See
 `REPO_AGENTS.md` for the project's decisions, toolchain and commands.
+
+## License
+
+KiteEngine is available under the MIT license. See [LICENSE](LICENSE).
