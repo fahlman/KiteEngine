@@ -50,6 +50,8 @@ actor Updates {
     private let network: NetworkObserver
     private let coordinator: UpdateCoordinator
     private var scheduled: Task<Void, Never>?
+    /// A network change that no check on the new network has finished for yet.
+    private var networkChangePending = false
 
     init(folder: URL) throws {
         // Your app chooses the folder for settings and status, and keeps the token.
@@ -62,7 +64,8 @@ actor Updates {
             ownership: { true })            // whether this process may update now
     }
 
-    /// The first check runs when the first network path arrives.
+    /// The first network path arrives as a change, which brings a fresh check.
+    /// A check before then, such as one after `save(_:)`, finds no connection.
     func start() async {
         await network.start { [weak self] in await self?.networkChanged() }
     }
@@ -88,30 +91,42 @@ actor Updates {
     }
 
     private func networkChanged() async {
+        networkChangePending = true
         scheduled?.cancel()
         await coordinator.cancel()          // a running pass belongs to the old network
-        schedule(after: 1, freshContext: true)
+        schedule(after: 1)
     }
 
-    private func schedule(after seconds: TimeInterval, freshContext: Bool = false) {
+    private func schedule(after seconds: TimeInterval) {
         scheduled?.cancel()
         scheduled = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            await self?.check(freshContext: freshContext)
+            await self?.check()
         }
     }
 
-    private func check(freshContext: Bool) async {
+    private func check() async {
+        // Only a pending network change lets a check run before it's due.
+        let fresh = networkChangePending
         var delay: TimeInterval = 60
         do {
-            let status = try await coordinator.check(freshContext: freshContext)
+            let status = try await coordinator.check(freshContext: fresh)
+            guard !Task.isCancelled else { return }   // a newer request replaced this one
             delay = status.scheduledDelay(configuration: try store.configuration())
+            if fresh, let until = status.cooldownUntil, until > .now {
+                // A server cooldown stopped this check. The change stays pending,
+                // and the next check comes when the cooldown ends.
+                delay = max(1, until.timeIntervalSinceNow)
+            } else if fresh {
+                networkChangePending = false
+            }
             // Show `status` in your interface.
         } catch {
-            // Show `DDNSError(error)` in your interface, and try again in a minute.
+            guard !Task.isCancelled else { return }
+            // Show `DDNSError(error)` in your interface. A network change stays
+            // pending, so the retry in a minute is fresh too.
         }
-        // A newer request that replaced this one has its own schedule.
-        if !Task.isCancelled { schedule(after: delay) }
+        schedule(after: delay)
     }
 }
 ```
@@ -131,15 +146,21 @@ The example keeps the engine's rules for your app:
 
 - **Check outside the network callback.** While your callback runs for a network
   change, the observer takes in no newer one, so a check run inside it could
-  still write the previous connection's address. The callback only stops the
-  running pass and schedules a check with `freshContext: true`, which runs even if
-  the next check isn't due yet.
+  still write the previous connection's address. The callback only marks the
+  change pending, stops the running pass and schedules a check.
+- **Keep a network change pending until a check on the new network finishes.**
+  While a change is pending, checks pass `freshContext: true`, which runs them
+  even if the next check isn't due yet. A failed save, a busy lock or a newer
+  request leaves the change pending, so the next check is fresh too. So does a
+  server cooldown, and then the next check comes when the cooldown ends. Other
+  checks wait until they're due.
 - **Capture weakly.** The observer keeps your callback. A callback that strongly
   holds the observer, the coordinator (which keeps the observer) or your own
   object keeps them all alive.
 - **Wait for the network.** `start(onChange:)` returns before the first network
-  path arrives, and that path arrives as the first change. A check before then
-  finds no connection.
+  path arrives, and that path arrives as the first change. A check before then,
+  such as one after a save, finds no connection. The first path's check is fresh,
+  so a due date that check left doesn't hold it back.
 - **Edit settings under the lock, with a new revision.** Hold `store.lock()` from
   reading the settings to saving them, so no pass runs meanwhile, in this process
   or another. The new `revision` keeps a block or due date saved for the old

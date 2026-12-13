@@ -22,9 +22,9 @@ public actor NetworkObserver: NetworkEligibility {
     /// `onChange` runs after each network change and after `setSleeping(_:)`. While
     /// it runs for a network change, the observer takes in no newer one, so a check
     /// run inside it could still write the previous connection's address. Have it
-    /// stop the running pass and schedule a check with `freshContext: true` to run
-    /// later, outside it. The observer keeps `onChange`, so capture your objects
-    /// weakly.
+    /// stop the running pass and schedule a check to run later, outside it. Pass
+    /// `freshContext: true` until a check on the new network finishes. The
+    /// observer keeps `onChange`, so capture your objects weakly.
     public func start(onChange: @escaping @Sendable () async -> Void) {
         self.onChange = onChange
         // A task per update could reach this actor out of order and leave a stale
