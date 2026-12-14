@@ -42,12 +42,14 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
   the update behavior and its safeguards. Change them together with this
   package's behavior.
 - **Licensing:** MIT, in `LICENSE`, with "Copyright (c) 2026 Ryan Fahlsing".
-  Ryan chose the MIT license for KiteEngine and approved publishing it on
-  GitHub, while the Kite app's code stays private
+  Ryan chose the MIT license for KiteEngine and approved publishing it on GitHub
   ([decision](https://github.com/fahlman/KiteEngine/issues/1#issuecomment-7663246975)).
-  [fahlman/KiteEngine#3](https://github.com/fahlman/KiteEngine/issues/3) tracks
-  the steps to publish it. Any other licensing or publishing change, such as
-  another license or a release, still needs Ryan's decision first.
+  It became public on 2026-12-13, with the steps recorded in
+  [fahlman/KiteEngine#3](https://github.com/fahlman/KiteEngine/issues/3). The
+  Kite app's code became public under the MIT license too, on 2026-12-14
+  ([fahlman/Kite#20](https://github.com/fahlman/Kite/issues/20)). Any other
+  licensing or publishing change, such as another license or a release, still
+  needs Ryan's decision first.
 - **Users:** Kite, which pins an exact reviewed commit of this package.
 - **Dependencies:** none.
 
