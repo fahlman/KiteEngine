@@ -15,6 +15,54 @@ public protocol NetworkEligibility: Sendable {
     func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) async throws
 }
 
+/// What one call to `UpdateCoordinator.check` did. Only a completed pass
+/// settles a network change (fahlman/Kite#18).
+public enum PassResult: Sendable {
+    /// Why no pass ran.
+    public enum Skip: Sendable {
+        /// Another process owns the checks.
+        case notOwner
+        /// A credential block held back a check that wasn't manual.
+        case credentialBlock
+        /// The next check isn't due.
+        case notDue
+    }
+    /// A pass ran on the current network and reached its result, whatever each
+    /// record's outcome. So did one stopped by a credential problem or an
+    /// ineligible network: a retry soon on the same network can't change either,
+    /// and each has its own way back, an edit or a manual check, or the network
+    /// observer's next change.
+    case completed(UpdateStatus)
+    /// No pass ran, and the saved status is unchanged.
+    case skipped(UpdateStatus, because: Skip)
+    /// The server's saved limit held this check back until `until`. No request
+    /// was sent, so reading the limit again doesn't make it a new one.
+    case coolingDown(UpdateStatus, until: Date)
+    /// The server limited this pass until `until`.
+    case rateLimited(UpdateStatus, until: Date)
+    /// A pass started but didn't finish on the network it started on: the
+    /// network or the checks' owner changed, it was cancelled, or it ran out of
+    /// time.
+    case interrupted(UpdateStatus)
+
+    /// The status the pass left, or the saved one if none ran.
+    public var status: UpdateStatus {
+        switch self {
+        case .completed(let status), .skipped(let status, _), .coolingDown(let status, _),
+             .rateLimited(let status, _), .interrupted(let status): status
+        }
+    }
+
+    /// How a pass that ran ended.
+    init(ran status: UpdateStatus) {
+        switch status.summary {
+        case .stopped(.rateLimited(let until)): self = .rateLimited(status, until: until)
+        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): self = .interrupted(status)
+        default: self = .completed(status)
+        }
+    }
+}
+
 public actor UpdateCoordinator {
     /// What a pass uses from outside the shared rules, so hosts and tests can
     /// replace each part. The host supplies the token; the engine stores none.
@@ -30,12 +78,25 @@ public actor UpdateCoordinator {
         }
     }
 
+    /// What a request lets a pass skip. A scheduled check skips a pass that
+    /// isn't due; a fresh one runs before the due date; a manual one also runs
+    /// despite a credential block. None runs during a server cooldown, or in a
+    /// process that doesn't own the checks.
+    private struct Request: Sendable {
+        var manual: Bool, freshContext: Bool
+        /// Whether a pass for this request skips nothing that `other` may not.
+        func covers(_ other: Request) -> Bool {
+            manual || !other.manual && (freshContext || !other.freshContext)
+        }
+    }
+
     private let store: SharedStore
     private let network: any NetworkEligibility
     private let dependencies: Dependencies
     private let role: ExecutorRole
     private let ownership: @Sendable () async -> Bool
-    private var active: Task<UpdateStatus, any Error>?
+    /// The running pass, and the request it runs for.
+    private var active: (request: Request, task: Task<PassResult, any Error>)?
     private let logger: Logger
 
     /// - Parameter logger: where pass summaries go. A host passes its own
@@ -46,20 +107,35 @@ public actor UpdateCoordinator {
         self.store = store; self.network = network; self.role = role
         self.dependencies = dependencies; self.logger = logger; self.ownership = ownership
     }
+    /// Stops the running pass, if any, and returns once it has ended.
     public func cancel() async {
-        let task = active; task?.cancel(); _ = try? await task?.value
+        let task = active?.task; task?.cancel(); _ = try? await task?.value
     }
-    /// Runs a pass and returns the status it saved. While a pass is running, this
-    /// waits for that one instead. A server cooldown always applies.
+    /// Runs one pass, or joins the running one. A request that joins a pass
+    /// shares its result, unless the pass skipped what this request may not
+    /// skip; then this request runs its own pass once the joined one has ended.
+    /// A server cooldown always applies.
     /// - Parameters:
     ///   - manual: the user asked, so it runs even if the settings are blocked or
     ///     the next check isn't due yet.
     ///   - freshContext: the network changed, so it runs even if the next check
     ///     isn't due yet.
-    public func check(manual: Bool = false, freshContext: Bool = false) async throws -> UpdateStatus {
-        if let active { return try await active.value }
+    public func check(manual: Bool = false, freshContext: Bool = false) async throws -> PassResult {
+        // A caller cancelled before it got here, such as a check its scheduler
+        // has replaced, starts nothing, so no pass begins after `cancel` returned.
+        try Task.checkCancellation()
+        let request = Request(manual: manual, freshContext: freshContext)
+        if let joined = active {
+            let result = try await joined.task.value
+            // A manual check runs despite a credential block, and a manual or
+            // fresh one before the due date (Codex-F3 on fahlman/Kite#19).
+            guard case .skipped = result, !joined.request.covers(request) else { return result }
+            // The joined pass has ended, though its caller may not have cleared it yet.
+            if active?.task == joined.task { active = nil }
+            return try await check(manual: manual, freshContext: freshContext)
+        }
         let task = Task {
-            try await withThrowingTaskGroup(of: UpdateStatus.self) { group in
+            try await withThrowingTaskGroup(of: PassResult.self) { group in
                 group.addTask { try await self.perform(manual: manual, freshContext: freshContext) }
                 group.addTask { try await Task.sleep(for: .seconds(120)); throw DDNSError.timeout }
                 defer { group.cancelAll() }
@@ -67,27 +143,29 @@ public actor UpdateCoordinator {
                 return result
             }
         }
-        active = task
-        defer { active = nil }
+        active = (request, task)
+        // By the time this resumes, a request that joined this pass may have
+        // started the next one, which stays.
+        defer { if active?.task == task { active = nil } }
         return try await task.value
     }
-    private func perform(manual: Bool, freshContext: Bool) async throws -> UpdateStatus {
+    private func perform(manual: Bool, freshContext: Bool) async throws -> PassResult {
         let lock = try store.lock()
         defer { withExtendedLifetime(lock) {} }
         let config = try store.configuration()
         var status = try store.status()
-        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return status }
+        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner) }
         let now = dependencies.now()
-        if let until = status.cooldownUntil, until > now { return status }
-        if status.blockedRevision == config.revision, !manual { return status }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return status }
+        if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until) }
+        if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock) }
+        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue) }
         let records = config.records.filter(\.enabled)
         status.configurationRevision = config.revision; status.runID = UUID()
         status.lastCheck = now; status.outcomes = []; status.cooldownUntil = nil
         status.nextDue = now.addingTimeInterval(Double(config.updateIntervalSeconds)); status.blockedRevision = nil
         if records.isEmpty {
             status.summary = .gettingStarted
-            try store.save(status); return status
+            try store.save(status); return .completed(status)
         }
         do {
             let types = Set(records.map(\.type))
@@ -149,6 +227,6 @@ public actor UpdateCoordinator {
         }
         try store.save(status)
         logger.info("Completed check with \(status.outcomes.count) record outcomes.")
-        return status
+        return PassResult(ran: status)
     }
 }

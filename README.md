@@ -14,6 +14,8 @@ interface, without Kite's menu bar design.
   records. A dry run reports what would change without changing anything.
 - Runs one update pass at a time, even across processes, and stops a pass before
   it changes anything if the network changes.
+- Plans when checks run, and keeps retrying after a network change until a check
+  on the new network completes.
 - Waits out Cloudflare's rate limits, and can limit updates to one designated
   network.
 - Keeps settings and status as property lists in a folder your app chooses.
@@ -38,36 +40,52 @@ Add the package pinned to an exact commit:
 .package(url: "https://github.com/fahlman/KiteEngine.git", revision: "<commit>")
 ```
 
-Your app owns the engine's objects and decides when checks run. This sketch
-follows Kite's own app:
+Your app owns the engine's objects, and a `CheckScheduler` decides when they
+check. This sketch follows Kite's own app:
 
 ```swift
 import Foundation
 import KiteEngine
 
-actor Updates {
+@MainActor
+final class Updates {
+    /// The status to show in your interface.
+    private(set) var status = UpdateStatus()
     private let store: SharedStore
     private let network: NetworkObserver
     private let coordinator: UpdateCoordinator
-    private var scheduled: Task<Void, Never>?
-    /// A network change that no check on the new network has finished for yet.
-    private var networkChangePending = false
+    private var scheduler: CheckScheduler?
 
     init(folder: URL) throws {
         // Your app chooses the folder for settings and status, and keeps the token.
         let store = try SharedStore(directory: folder)
         let network = NetworkObserver()
-        self.store = store; self.network = network
-        coordinator = UpdateCoordinator(
+        let coordinator = UpdateCoordinator(
             store: store, network: network, role: .app,
             dependencies: .init(token: { try readToken() }),
-            ownership: { true })            // whether this process may update now
+            ownership: { true })                // whether this process may update now
+        self.store = store; self.network = network; self.coordinator = coordinator
+        scheduler = CheckScheduler(
+            check: { [weak self] manual, fresh in
+                // `fresh` is true while a network change is pending.
+                let result = try await coordinator.check(manual: manual, freshContext: fresh)
+                try Task.checkCancellation()    // a newer request replaced this check
+                self?.status = result.status
+                return .checked(result)
+            },
+            delay: { [weak self] _ in
+                guard let self, let settings = try? self.store.configuration() else {
+                    return CheckScheduler.pendingRetry
+                }
+                return self.status.scheduledDelay(configuration: settings)
+            },
+            cancelPass: { await coordinator.cancel() })
     }
 
     /// The first network path arrives as a change, which brings a fresh check.
     /// A check before then, such as one after `save(_:)`, finds no connection.
     func start() async {
-        await network.start { [weak self] in await self?.networkChanged() }
+        await network.start { [weak self] in await self?.scheduler?.networkChanged() }
     }
 
     /// Call with true when the Mac goes to sleep, and with false after it wakes.
@@ -75,59 +93,24 @@ actor Updates {
         await network.setSleeping(sleeping)
     }
 
+    /// Checks now, for a Check Now button.
+    func checkNow() async {
+        await scheduler?.checkNow()
+    }
+
     /// Replaces the records, then checks them.
     func save(_ records: [RecordConfiguration]) async throws {
-        scheduled?.cancel()
-        defer { schedule(after: 1) }        // checks resume even if saving fails
+        scheduler?.stop()                       // a pending network change stays pending
+        defer { scheduler?.schedule(after: 1) } // checks resume even if saving fails
         await coordinator.cancel()
         do {
-            let lock = try store.lock()     // DDNSError.busy while another process checks
+            let lock = try store.lock()         // DDNSError.busy while another process checks
             defer { withExtendedLifetime(lock) {} }
             var settings = try store.configuration()
             settings.records = records
             settings.revision = UUID()
             try store.save(settings)
         }
-    }
-
-    private func networkChanged() async {
-        networkChangePending = true
-        scheduled?.cancel()
-        await coordinator.cancel()          // a running pass belongs to the old network
-        schedule(after: 1)
-    }
-
-    private func schedule(after seconds: TimeInterval) {
-        scheduled?.cancel()
-        scheduled = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            await self?.check()
-        }
-    }
-
-    private func check() async {
-        // Only a pending network change lets a check run before it's due.
-        let fresh = networkChangePending
-        var delay: TimeInterval = 60
-        do {
-            let asked = Date.now                      // before the coordinator reads its clock
-            let status = try await coordinator.check(freshContext: fresh)
-            guard !Task.isCancelled else { return }   // a newer request replaced this one
-            delay = status.scheduledDelay(configuration: try store.configuration())
-            if fresh, let until = status.cooldownUntil, until > asked {
-                // A server cooldown held this check back or stopped it. The change
-                // stays pending, and the next check comes when the cooldown ends.
-                delay = max(1, until.timeIntervalSinceNow)
-            } else if fresh {
-                networkChangePending = false
-            }
-            // Show `status` in your interface.
-        } catch {
-            guard !Task.isCancelled else { return }
-            // Show `DDNSError(error)` in your interface. A network change stays
-            // pending, so the retry in a minute is fresh too.
-        }
-        schedule(after: delay)
     }
 }
 ```
@@ -145,19 +128,29 @@ try await updates.save([record])
 
 The example keeps the engine's rules for your app:
 
+- **Check only through the scheduler.** It runs every check in one planned task,
+  so a newer request replaces an older one, and only the newest decides what
+  comes next. Use `checkNow()` for a manual check, and `stop()` and
+  `schedule(after:)` around a save, rather than calling the coordinator's
+  `check` yourself.
 - **Check outside the network callback.** While your callback runs for a network
   change, the observer takes in no newer one, so a check run inside it could
-  still write the previous connection's address. The callback only marks the
-  change pending, stops the running pass and schedules a check.
-- **Keep a network change pending until a check on the new network finishes.**
-  While a change is pending, checks pass `freshContext: true`, which runs them
-  even if the next check isn't due yet. A failed save, a busy lock or a newer
-  request leaves the change pending, so the next check is fresh too. So does a
-  server cooldown, and then the next check comes when the cooldown ends. Other
-  checks wait until they're due.
-- **Capture weakly.** The observer keeps your callback. A callback that strongly
-  holds the observer, the coordinator (which keeps the observer) or your own
-  object keeps them all alive.
+  still write the previous connection's address. The callback only calls
+  `networkChanged()`, which stops the running pass and plans a check.
+- **Return the coordinator's result.** The scheduler keeps a network change
+  pending until a pass on the new network completes. Until then, it asks for
+  fresh checks, which run even if the next check isn't due yet. A failed save, a
+  busy lock, a server cooldown or a newer request leaves the change pending, and
+  after a server limit the scheduler retries no sooner than the server allows,
+  waiting longer if limits repeat. Pass `fresh` on as `freshContext`, and return
+  the result as `.checked(result)` so the scheduler knows how the pass ended.
+- **Show only current results.** When a newer request replaces a check, the
+  scheduler cancels the check's task, and what it learned is out of date. Check
+  for cancellation before you show it.
+- **Capture weakly.** The observer keeps your callback, and the scheduler keeps
+  its closures, so capture your own object weakly in them. A network callback
+  that strongly holds the observer, the coordinator (which keeps the observer)
+  or your object keeps them all alive.
 - **Wait for the network.** `start(onChange:)` returns before the first network
   path arrives, and that path arrives as the first change. A check before then,
   such as one after a save, finds no connection. The first path's check is fresh,
@@ -166,9 +159,11 @@ The example keeps the engine's rules for your app:
   reading the settings to saving them, so no pass runs meanwhile, in this process
   or another. The new `revision` keeps a block or due date saved for the old
   settings from holding back the new ones. `lock()` throws `DDNSError.busy`
-  while another process checks; try again shortly. Check after the lock is
-  released.
-- **Schedule the next check** with `status.scheduledDelay(configuration:)`.
+  while another process checks; try again shortly. Stop the scheduler before
+  the save, and plan the next check after the lock is released.
+- **Wait until the next check is due.** Your `delay` closure returns the wait
+  before an ordinary check. `status.scheduledDelay(configuration:)` keeps the
+  update interval, credential blocks and server cooldowns.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until

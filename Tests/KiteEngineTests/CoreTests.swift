@@ -164,6 +164,30 @@ import Testing
     }
 }
 
+// `PassResult(ran:)` is internal, so its test lives here rather than with the
+// coordinator's tests, which use only the public interface.
+@Suite struct PassResultTests {
+    /// Codex-O2 on fahlman/Kite#19: how a pass that ran ended decides its
+    /// result. One that stopped before it finished on its network, a timeout
+    /// included, is interrupted, so it settles no network change.
+    @Test func passResultFollowsHowThePassEnded() {
+        func result(after summary: UpdateStatus.Summary) -> PassResult {
+            var status = UpdateStatus(); status.summary = summary
+            return PassResult(ran: status)
+        }
+        for reason in [DDNSError.timeout, .networkChanged, .cancelled] {
+            #expect(result(after: .stopped(reason)).kind == .interrupted)
+        }
+        let until = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        guard case .rateLimited(_, let limit) = result(after: .stopped(.rateLimited(until))) else {
+            Issue.record("A pass the server limited isn't rate limited."); return
+        }
+        #expect(limit == until)
+        #expect(result(after: .stopped(.authentication)).kind == .completed)
+        #expect(result(after: .allMatch).kind == .completed)
+    }
+}
+
 @Suite struct ProcessLockTests {
     @Test func anotherProcessCannotEnterAndCrashReleasesLock() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
