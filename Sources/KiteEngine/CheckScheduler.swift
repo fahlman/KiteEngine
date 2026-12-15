@@ -161,7 +161,7 @@ public final class CheckScheduler {
         case .checked(.completed)?:
             pending = nil
             return ordinary
-        case .checked(.rateLimited(_, let until))?:
+        case .checked(.rateLimited(_, let until, _))?:
             // Each pass the server limits counts once. The first retry comes as
             // soon as the server allows. Each limit after that doubles the wait,
             // up to the host's own, so short limits can't make a loop. No retry
@@ -171,7 +171,7 @@ public final class CheckScheduler {
             let retry = max(until, current.addingTimeInterval(backoff))
             pending?.limits = limits; pending?.retry = retry
             return retry.timeIntervalSince(current)
-        case .checked(.coolingDown(_, let until))?:
+        case .checked(.coolingDown(_, let until, _))?:
             // This check read a saved limit and sent nothing, so it isn't a new
             // limit. Checks here wait for it to end, or for the retry an earlier
             // limit set if that's later. A newer limit the other process saved
@@ -179,7 +179,7 @@ public final class CheckScheduler {
             let retry = max(until, pending?.retry ?? until)
             pending?.retry = retry
             return retry.timeIntervalSince(now())
-        case .checked(.skipped(_, because: .notOwner))?, .delegated?:
+        case .checked(.skipped(_, because: .notOwner, _))?, .delegated?:
             // Another process has the checks, so this one's retry time no longer
             // applies: asking that process for its status, or checking back for
             // the checks' return, waits only as long as the host says. The app
@@ -206,43 +206,41 @@ extension CheckScheduler {
     /// refresh what it shows and to notice when they come back to it.
     public static let handbackWindow: TimeInterval = 30
 
-    /// The app's wait before its next check, given what the last one did,
-    /// whether the helper is enabled now, and the status the app shows.
+    /// The app's wait before its next check, given what the last one did and
+    /// whether the helper is enabled now.
     ///
     /// While the helper is enabled, the app checks back within the handback
     /// window. So it does after a check that found another process had the
     /// checks (the app asked the helper, or the coordinator skipped its pass
     /// for them), whatever the registration reads now: approval can end, and
     /// the checks come back, between the two (Codex-F1 on fahlman/Kite#19).
-    /// A check that failed here retries after `pendingRetry`. A failure is
-    /// usually brief, such as the other process holding the lock, and the
-    /// status the app shows may be overdue or for settings since saved over,
-    /// so its due date would bring a retry every second (Codex-F5 on
-    /// fahlman/Kite#19). Otherwise the app waits for the status's due date,
-    /// which keeps credential blocks and server cooldowns.
-    public static func appDelay(after outcome: Outcome?, helperEnabled: Bool, status: UpdateStatus,
-                                configuration: Configuration, now: Date = Date()) -> TimeInterval {
+    /// A check that failed here, which read no settings to judge by, retries
+    /// after `pendingRetry`; a failure is usually brief, such as the other
+    /// process holding the lock (Codex-F5 on fahlman/Kite#19). Otherwise the
+    /// app waits for the check's due date, which keeps credential blocks and
+    /// server cooldowns.
+    public static func appDelay(after outcome: Outcome?, helperEnabled: Bool, now: Date = Date()) -> TimeInterval {
         switch outcome {
-        case .delegated?, .checked(.skipped(_, because: .notOwner))?: handbackWindow
+        case .delegated?, .checked(.skipped(_, because: .notOwner, _))?: handbackWindow
         case nil: helperEnabled ? handbackWindow : pendingRetry
-        default: helperEnabled ? handbackWindow : status.scheduledDelay(configuration: configuration, now: now)
+        case .checked(let result)?: helperEnabled ? handbackWindow : result.scheduledDelay(now: now)
         }
     }
 
-    /// The helper's wait before its next check, given what the last one did
-    /// and the saved configuration, if it could be read.
+    /// The helper's wait before its next check, given what the last one did.
     ///
-    /// A check that failed, or one whose configuration can't be read, retries
-    /// after `pendingRetry`. When the helper doesn't have the checks, as while
-    /// background updates are off, it waits an interval: the app's save starts
-    /// or reloads it when they come back on, and the status it reads, overdue
-    /// or for other settings, would otherwise wake it every five seconds
-    /// (Codex-F6 on fahlman/Kite#19). Otherwise it waits for the status's due
-    /// date.
-    public static func helperDelay(after outcome: Outcome?, configuration: Configuration?,
-                                   now: Date = Date()) -> TimeInterval {
-        guard case .checked(let result)? = outcome, let configuration else { return pendingRetry }
-        if case .skipped(_, because: .notOwner) = result { return Double(configuration.updateIntervalSeconds) }
-        return result.status.scheduledDelay(configuration: configuration, now: now)
+    /// A check that failed, such as one whose settings couldn't be read,
+    /// retries after `pendingRetry`. When the helper doesn't have the checks,
+    /// as while background updates are off, it waits an interval of the
+    /// settings the check read: the app's save starts or reloads it when they
+    /// come back on, and the status it reads, overdue or for other settings,
+    /// would otherwise wake it every five seconds (Codex-F6 on
+    /// fahlman/Kite#19). Otherwise it waits for the check's due date.
+    public static func helperDelay(after outcome: Outcome?, now: Date = Date()) -> TimeInterval {
+        guard case .checked(let result)? = outcome else { return pendingRetry }
+        if case .skipped(_, because: .notOwner, let configuration) = result {
+            return Double(configuration.updateIntervalSeconds)
+        }
+        return result.scheduledDelay(now: now)
     }
 }

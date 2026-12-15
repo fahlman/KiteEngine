@@ -32,33 +32,51 @@ public enum PassResult: Sendable {
     /// ineligible network: a retry soon on the same network can't change either,
     /// and each has its own way back, an edit or a manual check, or the network
     /// observer's next change.
-    case completed(UpdateStatus)
+    case completed(UpdateStatus, configuration: Configuration)
     /// No pass ran, and the saved status is unchanged.
-    case skipped(UpdateStatus, because: Skip)
+    case skipped(UpdateStatus, because: Skip, configuration: Configuration)
     /// The server's saved limit held this check back until `until`. No request
     /// was sent, so reading the limit again doesn't make it a new one.
-    case coolingDown(UpdateStatus, until: Date)
+    case coolingDown(UpdateStatus, until: Date, configuration: Configuration)
     /// The server limited this pass until `until`.
-    case rateLimited(UpdateStatus, until: Date)
+    case rateLimited(UpdateStatus, until: Date, configuration: Configuration)
     /// A pass started but didn't finish on the network it started on: the
     /// network or the checks' owner changed, it was cancelled, or it ran out of
     /// time.
-    case interrupted(UpdateStatus)
+    case interrupted(UpdateStatus, configuration: Configuration)
 
     /// The status the pass left, or the saved one if none ran.
     public var status: UpdateStatus {
         switch self {
-        case .completed(let status), .skipped(let status, _), .coolingDown(let status, _),
-             .rateLimited(let status, _), .interrupted(let status): status
+        case .completed(let status, _), .skipped(let status, _, _), .coolingDown(let status, _, _),
+             .rateLimited(let status, _, _), .interrupted(let status, _): status
         }
     }
 
+    /// The saved configuration this check read under the lock. The status is
+    /// judged against it, and so is the next check's timing, never against a
+    /// later read: a host's own copy can be older than the store's, and a new
+    /// installation's unsaved settings get a new revision at each read
+    /// (Codex-F6 and Codex-F7 on fahlman/Kite#19).
+    public var configuration: Configuration {
+        switch self {
+        case .completed(_, let configuration), .skipped(_, _, let configuration), .coolingDown(_, _, let configuration),
+             .rateLimited(_, _, let configuration), .interrupted(_, let configuration): configuration
+        }
+    }
+
+    /// The wait before the next scheduled check, as the coordinator would
+    /// allow it for the configuration this check read.
+    public func scheduledDelay(now: Date = Date()) -> TimeInterval {
+        status.scheduledDelay(configuration: configuration, now: now)
+    }
+
     /// How a pass that ran ended.
-    init(ran status: UpdateStatus) {
+    init(ran status: UpdateStatus, configuration: Configuration) {
         switch status.summary {
-        case .stopped(.rateLimited(let until)): self = .rateLimited(status, until: until)
-        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): self = .interrupted(status)
-        default: self = .completed(status)
+        case .stopped(.rateLimited(let until)): self = .rateLimited(status, until: until, configuration: configuration)
+        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): self = .interrupted(status, configuration: configuration)
+        default: self = .completed(status, configuration: configuration)
         }
     }
 }
@@ -154,18 +172,18 @@ public actor UpdateCoordinator {
         defer { withExtendedLifetime(lock) {} }
         let config = try store.configuration()
         var status = try store.status()
-        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner) }
+        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner, configuration: config) }
         let now = dependencies.now()
-        if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until) }
-        if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock) }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue) }
+        if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until, configuration: config) }
+        if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock, configuration: config) }
+        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue, configuration: config) }
         let records = config.records.filter(\.enabled)
         status.configurationRevision = config.revision; status.runID = UUID()
         status.lastCheck = now; status.outcomes = []; status.cooldownUntil = nil
         status.nextDue = now.addingTimeInterval(Double(config.updateIntervalSeconds)); status.blockedRevision = nil
         if records.isEmpty {
             status.summary = .gettingStarted
-            try store.save(status); return .completed(status)
+            try store.save(status); return .completed(status, configuration: config)
         }
         do {
             let types = Set(records.map(\.type))
@@ -227,6 +245,6 @@ public actor UpdateCoordinator {
         }
         try store.save(status)
         logger.info("Completed check with \(status.outcomes.count) record outcomes.")
-        return PassResult(ran: status)
+        return PassResult(ran: status, configuration: config)
     }
 }

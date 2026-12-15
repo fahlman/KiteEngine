@@ -205,13 +205,13 @@ import Testing
     @Test func passResultFollowsHowThePassEnded() {
         func result(after summary: UpdateStatus.Summary) -> PassResult {
             var status = UpdateStatus(); status.summary = summary
-            return PassResult(ran: status)
+            return PassResult(ran: status, configuration: Configuration())
         }
         for reason in [DDNSError.timeout, .networkChanged, .cancelled] {
             #expect(result(after: .stopped(reason)).kind == .interrupted)
         }
         let until = Date(timeIntervalSinceReferenceDate: 1_000_000)
-        guard case .rateLimited(_, let limit) = result(after: .stopped(.rateLimited(until))) else {
+        guard case .rateLimited(_, let limit, _) = result(after: .stopped(.rateLimited(until))) else {
             Issue.record("A pass the server limited isn't rate limited."); return
         }
         #expect(limit == until)

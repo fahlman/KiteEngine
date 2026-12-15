@@ -394,18 +394,13 @@ import KiteEngine
                 if app.helperEnabled {
                     // The helper answers, and approval for it ends before the
                     // app takes in the answer.
-                    let reply = try pass.store.status()
                     app.helperEnabled = false
-                    app.shown = reply
                     return .delegated
                 }
-                let result = try await coordinator.check(manual: manual, freshContext: fresh)
-                app.shown = result.status
-                return .checked(result)
+                return .checked(try await coordinator.check(manual: manual, freshContext: fresh))
             },
             delay: { outcome in
-                CheckScheduler.appDelay(after: outcome, helperEnabled: app.helperEnabled, status: app.shown,
-                                        configuration: pass.configuration, now: pass.now)
+                CheckScheduler.appDelay(after: outcome, helperEnabled: app.helperEnabled, now: pass.now)
             },
             cancelPass: { await coordinator.cancel() })
         defer { timers.close(scheduler) }
@@ -438,7 +433,7 @@ import KiteEngine
     enum AfterASave: CaseIterable, Sendable { case dueLater, overdue, coolingDown, helperHasTheChecks }
 
     /// Codex-F5 on fahlman/Kite#19: a save replaced configuration A with B, and
-    /// the app still shows A's status. While another process holds the lock,
+    /// the status is still A's. While another process holds the lock,
     /// each of the app's checks fails, sends nothing and retries in 30 seconds,
     /// rather than at A's due date or every second. Once the lock is free, B's
     /// pass runs as soon as the coordinator allows: at once, when the server's
@@ -456,19 +451,16 @@ import KiteEngine
         var edited = pass.configuration; edited.revision = UUID()
         try pass.store.save(edited)
         let saved = try pass.store.configuration()
-        let app = AppSide(); app.shown = old
+        let app = AppSide()
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
             // As the app's check does with the helper off, on the scheduler's clock.
             check: { manual, fresh in
                 let coordinator = pass.coordinator(ownership: { await app.ownsChecks() }, at: timers.now)
-                let result = try await coordinator.check(manual: manual, freshContext: fresh)
-                app.shown = result.status
-                return .checked(result)
+                return .checked(try await coordinator.check(manual: manual, freshContext: fresh))
             },
             delay: { outcome in
-                CheckScheduler.appDelay(after: outcome, helperEnabled: false, status: app.shown,
-                                        configuration: saved, now: timers.now)
+                CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
             },
             cancelPass: {})
         defer { timers.close(scheduler) }
@@ -528,9 +520,7 @@ import KiteEngine
         #expect(aDue > limitEnds)
         var b = a; b.revision = UUID(); b.updateIntervalSeconds = 300
         if saved { try pass.store.save(b) }
-        let current = saved ? b : a
         let discoveries = await pass.services.discoveries
-        let app = AppSide(); app.shown = limited
         // The save comes 541 seconds before the limit ends.
         let timers = SchedulerHarness(startingAt: limitEnds.addingTimeInterval(-541))
         let scheduler = timers.makeScheduler(
@@ -538,19 +528,13 @@ import KiteEngine
             // Each host's check on the scheduler's clock; the app's runs the
             // pass itself, as with the helper off.
             check: { manual, fresh in
-                let result = try await pass.coordinator(role: host == .app ? .app : .helper, at: timers.now)
-                    .check(manual: manual, freshContext: fresh)
-                app.shown = result.status
-                return .checked(result)
+                .checked(try await pass.coordinator(role: host == .app ? .app : .helper, at: timers.now)
+                    .check(manual: manual, freshContext: fresh))
             },
             delay: { outcome in
-                let configuration = try? pass.store.configuration()
                 switch host {
-                case .app:
-                    return CheckScheduler.appDelay(after: outcome, helperEnabled: false, status: app.shown,
-                                                   configuration: configuration ?? current, now: timers.now)
-                case .helper:
-                    return CheckScheduler.helperDelay(after: outcome, configuration: configuration, now: timers.now)
+                case .app: CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
+                case .helper: CheckScheduler.helperDelay(after: outcome, now: timers.now)
                 }
             },
             cancelPass: {})
@@ -598,9 +582,7 @@ import KiteEngine
             check: { manual, fresh in
                 .checked(try await pass.coordinator(role: .helper, at: timers.now).check(manual: manual, freshContext: fresh))
             },
-            delay: { outcome in
-                CheckScheduler.helperDelay(after: outcome, configuration: try? pass.store.configuration(), now: timers.now)
-            },
+            delay: { outcome in CheckScheduler.helperDelay(after: outcome, now: timers.now) },
             cancelPass: {})
         defer { timers.close(scheduler) }
 
@@ -621,6 +603,100 @@ import KiteEngine
         timers.fire()
         #expect(await timers.next() == .checking(manual: false, fresh: false))
         #expect(await timers.next() == .waiting(Double(on.updateIntervalSeconds)))
+        #expect(await pass.services.discoveries == 1)
+    }
+
+    /// Codex-F7 on fahlman/Kite#19: a new installation has saved no settings,
+    /// so each read of them makes up a new revision. The app's checks pass over
+    /// no records an ordinary interval apart, with no request, rather than every
+    /// second. The first real save brings a prompt check, and its pass runs.
+    @MainActor @Test func newInstallationChecksAnIntervalApartUntilItsFirstSave() async throws {
+        let pass = try PassHarness(saving: false); defer { pass.remove() }
+        let timers = SchedulerHarness(startingAt: pass.now)
+        let scheduler = timers.makeScheduler(
+            // As the app's check does with the helper off, on the scheduler's clock.
+            check: { manual, fresh in
+                .checked(try await pass.coordinator(at: timers.now).check(manual: manual, freshContext: fresh))
+            },
+            delay: { outcome in CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now) },
+            cancelPass: {})
+        defer { timers.close(scheduler) }
+
+        scheduler.schedule(after: 1)  // The app starts.
+        #expect(await timers.next() == .waiting(1))
+        for _ in 1...2 {
+            timers.fire()
+            #expect(await timers.next() == .checking(manual: false, fresh: false))
+            #expect(await timers.next() == .waiting(Double(Configuration().updateIntervalSeconds)))
+        }
+        #expect(await pass.services.requests.isEmpty)
+
+        var saved = pass.configuration; saved.revision = UUID()
+        try pass.store.save(saved)
+        scheduler.schedule(after: 1)  // The first save ends.
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        #expect(await timers.next() == .checking(manual: false, fresh: false))
+        #expect(await timers.next() == .waiting(Double(saved.updateIntervalSeconds)))
+        #expect(await pass.services.discoveries == 1)
+        #expect(try pass.store.status().configurationRevision == saved.revision)
+    }
+
+    /// Codex-F6 on fahlman/Kite#19: settings A's status is saved, with a
+    /// six-hour due date and a ten-minute server limit, and then B is saved.
+    /// The app's rule judges each check by the settings that check read under
+    /// the lock, not by any copy the app holds. So the first check waits only
+    /// for the limit. While B can't be read, each check fails and retries in 30
+    /// seconds, with no request. Once B is read again its pass runs, and a check
+    /// before B's due date, as after a token test, waits for that date rather
+    /// than a second.
+    @MainActor @Test func checksJudgeTheSettingsTheyRead() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var a = UpdateStatus()
+        a.configurationRevision = pass.configuration.revision
+        a.nextDue = pass.now.addingTimeInterval(21_600)
+        let limitEnds = pass.now.addingTimeInterval(600)
+        a.cooldownUntil = limitEnds
+        try pass.store.save(a)
+        var b = pass.configuration; b.revision = UUID()
+        try pass.store.save(b)
+        let timers = SchedulerHarness(startingAt: pass.now)
+        let scheduler = timers.makeScheduler(
+            check: { manual, fresh in
+                .checked(try await pass.coordinator(at: timers.now).check(manual: manual, freshContext: fresh))
+            },
+            delay: { outcome in CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now) },
+            cancelPass: {})
+        defer { timers.close(scheduler) }
+
+        scheduler.schedule(after: 1)  // The save ends.
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        #expect(await timers.next() == .checking(manual: false, fresh: false))
+        #expect(await timers.next() == .waiting(limitEnds.timeIntervalSince(timers.now)))
+
+        let file = pass.directory.appending(path: "Configuration.plist")
+        let readable = try Data(contentsOf: file)
+        try Data("not settings".utf8).write(to: file)
+        for _ in 1...2 {
+            timers.fire()
+            #expect(await timers.next() == .checking(manual: false, fresh: false))
+            #expect(await timers.next() == .waiting(CheckScheduler.pendingRetry))
+        }
+        #expect(await pass.services.requests.isEmpty)
+        try readable.write(to: file)
+        timers.fire()
+        #expect(await timers.next() == .checking(manual: false, fresh: false))
+        #expect(await timers.next() == .waiting(Double(b.updateIntervalSeconds)))
+        #expect(await pass.services.discoveries == 1)
+
+        scheduler.schedule(after: 1)
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        #expect(await timers.next() == .checking(manual: false, fresh: false))
+        let due = try #require(pass.store.status().nextDue)
+        #expect(due.timeIntervalSince(timers.now) > 290)
+        #expect(await timers.next() == .waiting(due.timeIntervalSince(timers.now)))
         #expect(await pass.services.discoveries == 1)
     }
 }
@@ -652,10 +728,14 @@ private struct PassHarness {
     let now = Date()
     var token: @Sendable () throws -> String = { "fixture" }
 
-    init() throws {
+    /// - Parameter saving: whether the store starts with the records saved, or
+    ///   with no settings at all, as on a new installation. `configuration`
+    ///   holds the records either way.
+    init(saving: Bool = true) throws {
         store = try SharedStore(directory: directory)
         var configuration = Configuration()
         configuration.records = [record(name: one), record(name: two)]
+        guard saving else { self.configuration = configuration; return }
         try store.save(configuration)
         self.configuration = try store.configuration()
     }
@@ -733,6 +813,22 @@ private actor Recorder<Value: Sendable> {
     func record(_ value: Value) { values.append(value) }
 }
 
+/// Results as a coordinator returns them, for the scheduler's tests. Their
+/// hosts' delays don't read the configuration a check read, so any one does.
+extension PassResult {
+    static func completed(_ status: UpdateStatus) -> Self { .completed(status, configuration: Configuration()) }
+    static func skipped(_ status: UpdateStatus, because reason: Skip) -> Self {
+        .skipped(status, because: reason, configuration: Configuration())
+    }
+    static func coolingDown(_ status: UpdateStatus, until: Date) -> Self {
+        .coolingDown(status, until: until, configuration: Configuration())
+    }
+    static func rateLimited(_ status: UpdateStatus, until: Date) -> Self {
+        .rateLimited(status, until: until, configuration: Configuration())
+    }
+    static func interrupted(_ status: UpdateStatus) -> Self { .interrupted(status, configuration: Configuration()) }
+}
+
 /// Starts a check on the coordinator's own actor. `Task.immediate` runs it
 /// there at once, up to its first wait, so when this returns, the check has
 /// reached the coordinator. Here, it has joined the running pass.
@@ -761,13 +857,11 @@ private actor Ownership {
     func restore() { owns = true }
 }
 
-/// What the app's check and delay rule read: whether the helper is enabled, and
-/// the status the app shows. The helper can also have the checks for just the
-/// coordinator's next ownership question, as when approval comes and goes during
-/// the app's own check.
+/// What the app's check and delay rule read: whether the helper is enabled. The
+/// helper can also have the checks for just the coordinator's next ownership
+/// question, as when approval comes and goes during the app's own check.
 @MainActor private final class AppSide {
     var helperEnabled = false
-    var shown = UpdateStatus()
     var helperHasNextQuestion = false
     func ownsChecks() -> Bool {
         if helperHasNextQuestion { helperHasNextQuestion = false; return false }
