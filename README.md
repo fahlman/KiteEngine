@@ -73,11 +73,14 @@ final class Updates {
                 self?.status = result.status
                 return .checked(result)
             },
-            delay: { [weak self] _ in
-                guard let self, let settings = try? self.store.configuration() else {
+            delay: { outcome in
+                // Wait for the due date in the status this check returned. A check
+                // that threw returned none, so it retries soon.
+                guard case .checked(let result)? = outcome,
+                      let settings = try? store.configuration() else {
                     return CheckScheduler.pendingRetry
                 }
-                return self.status.scheduledDelay(configuration: settings)
+                return result.status.scheduledDelay(configuration: settings)
             },
             cancelPass: { await coordinator.cancel() })
     }
@@ -115,15 +118,26 @@ final class Updates {
 }
 ```
 
-Start it, then save the records your user enters:
+Keep it in a property that lives as long as checks should run, such as one on
+your app's model. The engine holds it only weakly, so a local constant would
+stop the checks once it goes out of scope. Start it, then save the records your
+user enters:
 
 ```swift
-let updates = try Updates(folder: folder)
-await updates.start()
-var record = RecordConfiguration()
-record.zoneID = zoneID              // the zone's 32-character ID
-record.name = "home.example.com"    // an existing A record
-try await updates.save([record])
+@MainActor
+final class AppModel {
+    private var updates: Updates?
+
+    func start(folder: URL, zoneID: String) async throws {
+        let updates = try Updates(folder: folder)
+        self.updates = updates              // keeps the checks running
+        await updates.start()
+        var record = RecordConfiguration()
+        record.zoneID = zoneID              // the zone's 32-character ID
+        record.name = "home.example.com"    // an existing A record
+        try await updates.save([record])
+    }
+}
 ```
 
 The example keeps the engine's rules for your app:
@@ -147,10 +161,12 @@ The example keeps the engine's rules for your app:
 - **Show only current results.** When a newer request replaces a check, the
   scheduler cancels the check's task, and what it learned is out of date. Check
   for cancellation before you show it.
-- **Capture weakly.** The observer keeps your callback, and the scheduler keeps
-  its closures, so capture your own object weakly in them. A network callback
-  that strongly holds the observer, the coordinator (which keeps the observer)
-  or your object keeps them all alive.
+- **Capture weakly, and keep your object.** The observer keeps your callback, and
+  the scheduler keeps its closures, so capture your own object weakly in them. A
+  network callback that strongly holds the observer, the coordinator (which
+  keeps the observer) or your object keeps them all alive. Since nothing else
+  holds your object strongly, keep it in a long-lived property, as `AppModel`
+  does.
 - **Wait for the network.** `start(onChange:)` returns before the first network
   path arrives, and that path arrives as the first change. A check before then,
   such as one after a save, finds no connection. The first path's check is fresh,
@@ -162,8 +178,11 @@ The example keeps the engine's rules for your app:
   while another process checks; try again shortly. Stop the scheduler before
   the save, and plan the next check after the lock is released.
 - **Wait until the next check is due.** Your `delay` closure returns the wait
-  before an ordinary check. `status.scheduledDelay(configuration:)` keeps the
-  update interval, credential blocks and server cooldowns.
+  before an ordinary check. Take it from the status that check returned:
+  `scheduledDelay(configuration:)` keeps the update interval, credential blocks
+  and server cooldowns. A check that threw returned no status, and the one you
+  last showed may belong to settings you've since replaced, so wait a short,
+  bounded time instead, such as `CheckScheduler.pendingRetry`.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until
