@@ -29,7 +29,8 @@ public final class CheckScheduler {
     /// While a network change is pending, the longest wait before retrying a
     /// check that was interrupted or failed. It's also the first step of the
     /// back-off between server limits, which doubles from there up to the
-    /// host's own wait (Codex-O3 on fahlman/Kite#19).
+    /// host's own wait (Codex-O3 on fahlman/Kite#19). The app's and the
+    /// helper's delay rules retry a failed check after it too.
     public static let pendingRetry: TimeInterval = 30
 
     /// A network change that no pass on the new network has completed for yet.
@@ -213,13 +214,35 @@ extension CheckScheduler {
     /// checks (the app asked the helper, or the coordinator skipped its pass
     /// for them), whatever the registration reads now: approval can end, and
     /// the checks come back, between the two (Codex-F1 on fahlman/Kite#19).
-    /// Otherwise it waits for the status's due date, which keeps credential
-    /// blocks and server cooldowns.
+    /// A check that failed here retries after `pendingRetry`. A failure is
+    /// usually brief, such as the other process holding the lock, and the
+    /// status the app shows may be overdue or for settings since saved over,
+    /// so its due date would bring a retry every second (Codex-F5 on
+    /// fahlman/Kite#19). Otherwise the app waits for the status's due date,
+    /// which keeps credential blocks and server cooldowns.
     public static func appDelay(after outcome: Outcome?, helperEnabled: Bool, status: UpdateStatus,
                                 configuration: Configuration, now: Date = Date()) -> TimeInterval {
         switch outcome {
         case .delegated?, .checked(.skipped(_, because: .notOwner))?: handbackWindow
+        case nil: helperEnabled ? handbackWindow : pendingRetry
         default: helperEnabled ? handbackWindow : status.scheduledDelay(configuration: configuration, now: now)
         }
+    }
+
+    /// The helper's wait before its next check, given what the last one did
+    /// and the saved configuration, if it could be read.
+    ///
+    /// A check that failed, or one whose configuration can't be read, retries
+    /// after `pendingRetry`. When the helper doesn't have the checks, as while
+    /// background updates are off, it waits an interval: the app's save starts
+    /// or reloads it when they come back on, and the status it reads, overdue
+    /// or for other settings, would otherwise wake it every five seconds
+    /// (Codex-F6 on fahlman/Kite#19). Otherwise it waits for the status's due
+    /// date.
+    public static func helperDelay(after outcome: Outcome?, configuration: Configuration?,
+                                   now: Date = Date()) -> TimeInterval {
+        guard case .checked(let result)? = outcome, let configuration else { return pendingRetry }
+        if case .skipped(_, because: .notOwner) = result { return Double(configuration.updateIntervalSeconds) }
+        return result.status.scheduledDelay(configuration: configuration, now: now)
     }
 }

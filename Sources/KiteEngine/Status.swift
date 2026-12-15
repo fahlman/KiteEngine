@@ -48,13 +48,25 @@ public struct UpdateStatus: Codable, Sendable {
     public var outcomes: [RecordOutcome] = []
     public init() {}
 
+    /// The wait before the next scheduled check of `configuration`, as the
+    /// coordinator would allow it: after any server limit, and for a status
+    /// checked against these settings, after its due date.
     public func scheduledDelay(configuration: Configuration, now: Date = Date()) -> TimeInterval {
         let interval = Double(configuration.updateIntervalSeconds)
-        // A credential/configuration failure waits for an edit or manual check.
-        // Its old due date must not turn the scheduler into a tight polling loop.
-        let due = blockedRevision == configuration.revision
-            ? now.addingTimeInterval(interval)
-            : nextDue ?? now.addingTimeInterval(interval)
+        let due: Date
+        if blockedRevision == configuration.revision {
+            // A credential/configuration failure waits for an edit or manual check.
+            // Its old due date must not turn the scheduler into a tight polling loop.
+            due = now.addingTimeInterval(interval)
+        } else if configurationRevision == configuration.revision {
+            due = nextDue ?? now.addingTimeInterval(interval)
+        } else {
+            // This status was checked against other settings, or none, so its due
+            // date isn't theirs. The coordinator skips a check as not due only for
+            // the settings it was checked against, so these are due now (Codex-F6
+            // on fahlman/Kite#19).
+            due = now
+        }
         return max(1, max(due, cooldownUntil ?? .distantPast).timeIntervalSince(now))
     }
 }

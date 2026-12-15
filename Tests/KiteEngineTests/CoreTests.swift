@@ -76,6 +76,7 @@ import Testing
         let now = Date(timeIntervalSince1970: 1_000)
         let configuration = Configuration()
         var status = UpdateStatus()
+        status.configurationRevision = configuration.revision
         status.nextDue = now.addingTimeInterval(-60)
         status.blockedRevision = configuration.revision
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 300)
@@ -85,6 +86,37 @@ import Testing
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 7_200)
         status.cooldownUntil = nil
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+    }
+
+    /// Codex-F6 on fahlman/Kite#19: a status's due date counts only for the
+    /// settings it was checked against. For other settings, or none, the next
+    /// check is due now, still after a server limit, and a credential block
+    /// holds only the settings it blocked.
+    @Test func dueDateCountsOnlyForItsOwnSettings() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let checked = Configuration()
+        var edited = checked; edited.revision = UUID()
+        var status = UpdateStatus()
+        status.configurationRevision = checked.revision
+        status.nextDue = now.addingTimeInterval(21_600)
+        status.cooldownUntil = now.addingTimeInterval(540)
+        // The same settings keep their later due date; others wait only for the limit.
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 21_600)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 540)
+        // A limit that ends later holds either way.
+        status.cooldownUntil = now.addingTimeInterval(30_000)
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 30_000)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 30_000)
+        status.cooldownUntil = nil
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 1)
+        // A status checked against no settings.
+        status.configurationRevision = nil
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 1)
+        // A credential block holds the settings it blocked, and no others.
+        status.configurationRevision = checked.revision
+        status.blockedRevision = checked.revision
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 300)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 1)
     }
 }
 
