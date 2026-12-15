@@ -644,13 +644,14 @@ import KiteEngine
 
     /// Codex-F6 on fahlman/Kite#19: settings A's status is saved, with a
     /// six-hour due date and a ten-minute server limit, and then B is saved.
-    /// The app's rule judges each check by the settings that check read under
-    /// the lock, not by any copy the app holds. So the first check waits only
+    /// Each host's rule judges each check by the settings that check read under
+    /// the lock, not by any copy the host holds. So the first check waits only
     /// for the limit. While B can't be read, each check fails and retries in 30
-    /// seconds, with no request. Once B is read again its pass runs, and a check
-    /// before B's due date, as after a token test, waits for that date rather
-    /// than a second.
-    @MainActor @Test func checksJudgeTheSettingsTheyRead() async throws {
+    /// seconds, with no request; this is the helper's failure path too. Once B
+    /// is read again its pass runs, and a prompt check before B's due date
+    /// waits for that date rather than the host's minimum.
+    @MainActor @Test(arguments: CheckHost.allCases)
+    func checksJudgeTheSettingsTheyRead(_ host: CheckHost) async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         var a = UpdateStatus()
         a.configurationRevision = pass.configuration.revision
@@ -658,19 +659,39 @@ import KiteEngine
         let limitEnds = pass.now.addingTimeInterval(600)
         a.cooldownUntil = limitEnds
         try pass.store.save(a)
-        var b = pass.configuration; b.revision = UUID()
+        // The helper has the checks only while the settings ask for background updates.
+        var b = pass.configuration; b.revision = UUID(); b.backgroundUpdatesRequested = host == .helper
         try pass.store.save(b)
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
+            minimumDelay: host == .app ? 1 : 5,
+            // Each host's check on the scheduler's clock; the app's runs the
+            // pass itself, as with the helper off.
             check: { manual, fresh in
-                .checked(try await pass.coordinator(at: timers.now).check(manual: manual, freshContext: fresh))
+                .checked(try await pass.coordinator(role: host == .app ? .app : .helper, at: timers.now)
+                    .check(manual: manual, freshContext: fresh))
             },
-            delay: { outcome in CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now) },
+            delay: { outcome in
+                switch host {
+                case .app: CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
+                case .helper: CheckScheduler.helperDelay(after: outcome, now: timers.now)
+                }
+            },
             cancelPass: {})
         defer { timers.close(scheduler) }
+        // A prompt check: the app plans one after a save or a token test, and
+        // the app's request to reload brings one in the helper.
+        func checkSoon() async {
+            switch host {
+            case .app: scheduler.schedule(after: 1)
+            case .helper:
+                await scheduler.interrupt(checkAfter: 1)
+                #expect(await timers.next() == .cancellingPass)
+            }
+            #expect(await timers.next() == .waiting(1))
+        }
 
-        scheduler.schedule(after: 1)  // The save ends.
-        #expect(await timers.next() == .waiting(1))
+        await checkSoon()  // The save ends.
         timers.fire()
         #expect(await timers.next() == .checking(manual: false, fresh: false))
         #expect(await timers.next() == .waiting(limitEnds.timeIntervalSince(timers.now)))
@@ -690,8 +711,7 @@ import KiteEngine
         #expect(await timers.next() == .waiting(Double(b.updateIntervalSeconds)))
         #expect(await pass.services.discoveries == 1)
 
-        scheduler.schedule(after: 1)
-        #expect(await timers.next() == .waiting(1))
+        await checkSoon()
         timers.fire()
         #expect(await timers.next() == .checking(manual: false, fresh: false))
         let due = try #require(pass.store.status().nextDue)
