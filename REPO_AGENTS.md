@@ -67,7 +67,7 @@ The package is one module. Each file owns one area:
 | `IPAddress.swift` | Which addresses count as public |
 | `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
 | `UpdateCoordinator.swift` | Running one pass at a time, deciding each record's update, and reporting how each pass ended (`PassResult`) |
-| `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's wait while another process has the checks |
+| `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's and the helper's waits between checks |
 
 - The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
   app lifecycle, or any host's identity, App Group, Keychain group or XPC
