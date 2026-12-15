@@ -75,10 +75,9 @@ final class Updates {
             },
             // The engine's rule for a process that runs its own checks, as
             // Kite's helper does: the due date in the status this check
-            // returned, or a retry soon if the check threw.
-            delay: { outcome in
-                CheckScheduler.helperDelay(after: outcome, configuration: try? store.configuration())
-            },
+            // returned, judged by the settings it read, or a retry soon if
+            // the check threw.
+            delay: { outcome in CheckScheduler.helperDelay(after: outcome) },
             cancelPass: { await coordinator.cancel() })
     }
 
@@ -175,11 +174,12 @@ The example keeps the engine's rules for your app:
   while another process checks; try again shortly. Stop the scheduler before
   the save, and plan the next check after the lock is released.
 - **Wait until the next check is due.** Your `delay` closure returns the wait
-  before an ordinary check. `CheckScheduler.helperDelay(after:configuration:)`
-  takes it from the status that check returned, which keeps the update
-  interval, credential blocks and server cooldowns. A status checked against
-  settings you've since replaced is due at once, after any server limit. After
-  a check that threw, or when the settings can't be read, it retries after
+  before an ordinary check. `CheckScheduler.helperDelay(after:)` takes it from
+  the check itself: the status it returned, judged by the settings it read under
+  the lock. That keeps the update interval, credential blocks and server
+  cooldowns. A status left from settings that a save has since replaced is due
+  at once, after any server limit. A new installation, with no settings saved,
+  waits an interval. After a check that threw, it retries after
   `CheckScheduler.pendingRetry` instead.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
