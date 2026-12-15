@@ -66,7 +66,8 @@ The package is one module. Each file owns one area:
 | `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |
 | `IPAddress.swift` | Which addresses count as public |
 | `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
-| `UpdateCoordinator.swift` | Running one pass at a time and deciding each record's update |
+| `UpdateCoordinator.swift` | Running one pass at a time, deciding each record's update, and reporting how each pass ended, with the settings it read (`PassResult`) |
+| `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's and the helper's waits between checks |
 
 - The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
   app lifecycle, or any host's identity, App Group, Keychain group or XPC
@@ -77,9 +78,10 @@ The package is one module. Each file owns one area:
   that Kite's plan approves.
 - **Public interface:** Kite uses only the public interface. When you change it
   on purpose, say so in the PR and update Kite in step.
-- **Tests:** `UpdateCoordinatorTests.swift` and `Fixtures.swift` import
-  `KiteEngine` plainly, so the compiler limits them to the public interface. The
-  other tests use `@testable import` because they check internal parts.
+- **Tests:** `UpdateCoordinatorTests.swift`, `CheckSchedulerTests.swift` and
+  `Fixtures.swift` import `KiteEngine` plainly, so the compiler limits them to
+  the public interface. The other tests use `@testable import` because they
+  check internal parts.
 
 ## Platform and toolchain
 

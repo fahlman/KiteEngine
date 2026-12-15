@@ -76,6 +76,7 @@ import Testing
         let now = Date(timeIntervalSince1970: 1_000)
         let configuration = Configuration()
         var status = UpdateStatus()
+        status.configurationRevision = configuration.revision
         status.nextDue = now.addingTimeInterval(-60)
         status.blockedRevision = configuration.revision
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 300)
@@ -85,6 +86,37 @@ import Testing
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 7_200)
         status.cooldownUntil = nil
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+    }
+
+    /// Codex-F6 on fahlman/Kite#19: a status's due date counts only for the
+    /// settings it was checked against. For other settings, or none, the next
+    /// check is due now, still after a server limit, and a credential block
+    /// holds only the settings it blocked.
+    @Test func dueDateCountsOnlyForItsOwnSettings() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let checked = Configuration()
+        var edited = checked; edited.revision = UUID()
+        var status = UpdateStatus()
+        status.configurationRevision = checked.revision
+        status.nextDue = now.addingTimeInterval(21_600)
+        status.cooldownUntil = now.addingTimeInterval(540)
+        // The same settings keep their later due date; others wait only for the limit.
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 21_600)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 540)
+        // A limit that ends later holds either way.
+        status.cooldownUntil = now.addingTimeInterval(30_000)
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 30_000)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 30_000)
+        status.cooldownUntil = nil
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 1)
+        // A status checked against no settings.
+        status.configurationRevision = nil
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 1)
+        // A credential block holds the settings it blocked, and no others.
+        status.configurationRevision = checked.revision
+        status.blockedRevision = checked.revision
+        #expect(status.scheduledDelay(configuration: checked, now: now) == 300)
+        #expect(status.scheduledDelay(configuration: edited, now: now) == 1)
     }
 }
 
@@ -161,6 +193,30 @@ import Testing
     @Test func serverCooldownIsNotClampedToLocalRetryLimit() throws {
         do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
         catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
+    }
+}
+
+// `PassResult(ran:)` is internal, so its test lives here rather than with the
+// coordinator's tests, which use only the public interface.
+@Suite struct PassResultTests {
+    /// Codex-O2 on fahlman/Kite#19: how a pass that ran ended decides its
+    /// result. One that stopped before it finished on its network, a timeout
+    /// included, is interrupted, so it settles no network change.
+    @Test func passResultFollowsHowThePassEnded() {
+        func result(after summary: UpdateStatus.Summary) -> PassResult {
+            var status = UpdateStatus(); status.summary = summary
+            return PassResult(ran: status, configuration: Configuration())
+        }
+        for reason in [DDNSError.timeout, .networkChanged, .cancelled] {
+            #expect(result(after: .stopped(reason)).kind == .interrupted)
+        }
+        let until = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        guard case .rateLimited(_, let limit, _) = result(after: .stopped(.rateLimited(until))) else {
+            Issue.record("A pass the server limited isn't rate limited."); return
+        }
+        #expect(limit == until)
+        #expect(result(after: .stopped(.authentication)).kind == .completed)
+        #expect(result(after: .allMatch).kind == .completed)
     }
 }
 

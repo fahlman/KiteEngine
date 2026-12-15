@@ -20,3 +20,18 @@ func emptyList() -> HTTPResponse {
 func single(content: String, name: String = "home.example.com", id: String = String(repeating: "b", count: 32)) -> HTTPResponse {
     HTTPResponse(data: Data("{\"success\":true,\"result\":\(wireRecord(content, name: name, id: id))}".utf8))
 }
+
+// Shared by the coordinator's tests and `PassResultTests` in `CoreTests.swift`.
+extension PassResult {
+    enum Kind: Equatable { case completed, skipped, coolingDown, rateLimited, interrupted }
+    /// The result without its status, for comparing.
+    var kind: Kind {
+        switch self {
+        case .completed: .completed
+        case .skipped: .skipped
+        case .coolingDown: .coolingDown
+        case .rateLimited: .rateLimited
+        case .interrupted: .interrupted
+        }
+    }
+}
