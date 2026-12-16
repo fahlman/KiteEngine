@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "KiteEngine",
-    platforms: [.macOS("27.2.1")],
+    platforms: [.macOS("27.3")],
     products: [
         .library(name: "KiteEngine", targets: ["KiteEngine"]),
     ],
