@@ -147,7 +147,7 @@ settings and toolchain instead of running it again.
 | Change | Checks |
 | --- | --- |
 | Markdown only, such as this file or the README | The documentation check, plus the README example build when it edits the README's Swift code |
-| Comments only, in Swift files | One `swift build`, which catches a slip outside the comment |
+| Comments only, in Swift files | One `env -u TOOLCHAINS /usr/bin/swift build --build-tests`, which compiles the tests too without running them, to catch a slip outside a comment in any target |
 | Settings, toolchain or minimum macOS, with no source change | The fast check |
 | Engine or test code | The fast check, plus each extra check below that guards what the change touches |
 
@@ -173,13 +173,18 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
   such as when `UpdateCoordinator` updates a record, or how `CheckScheduler`
   waits, retries, backs off or holds a network change. For each rule the change
   adds or fixes, apply a temporary patch that breaks it (restoring the old code
-  is often enough), run `swift test`, confirm that a test fails, then revert
-  the patch. Rules the change doesn't touch need no patches.
+  is often enough) and run `swift test`. Confirm from the log that the run
+  compiled, and that the tests guarding that rule fail on their assertions
+  because of the fault, not on a build error or an unrelated test. Then revert
+  the patch and confirm with `git status` that the tree is clean again. Rules
+  the change doesn't touch need no patches.
 - **The repeat run** catches failures that depend on timing and show up only in
   some runs. Use it when a change touches concurrency or timing: one pass at a
   time in `UpdateCoordinator`, the scheduler's waits and cancellation, the
   cross-process lock in `SharedStore`, or how the tests wait for that work.
-  Repeat only the suites that test the changed code, for example:
+  Repeat only the suites that test the changed code: `UpdateCoordinatorTests`
+  and `CheckSchedulerTests` for the coordinator and the scheduler, and
+  `ProcessLockTests` for the lock. For example:
 
   ```sh
   env -u TOOLCHAINS /usr/bin/swift test --filter 'CheckSchedulerTests|UpdateCoordinatorTests' \
