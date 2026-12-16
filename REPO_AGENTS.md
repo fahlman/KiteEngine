@@ -104,16 +104,12 @@ Checked on 2026-12-16 on Apple's and Swift's release pages:
 | Minimum deployment target | macOS 27.3 |
 | Architectures | `arm64` only |
 
-**Compiler exception.** For a project that builds no app, the shared rules call
-for the newest Swift from Swift.org. This package uses the Swift that comes with
-the newest Xcode instead, because it exists to be built into Mac apps, and the
-shared rules have a Mac app use that Swift. Kite builds it with that compiler,
-so the commands below check the package with Kite's compiler. Ryan decided on
-2026-12-13 that packages built into his Mac apps use the same Swift as the apps
-([decision](https://github.com/fahlman/KiteEngine/pull/5#issuecomment-7664470677)).
-Today the two agree: Xcode 27.3's Swift 6.4.4 is also Swift.org's newest
-release. Don't select a toolchain with `-toolchain` or `TOOLCHAINS`. A compiler
-upgrade comes with a newer stable Xcode, together with Kite.
+**Compiler.** KiteEngine builds code that goes into Mac apps, so the shared
+rules in `AGENTS.md` (section 1) have it use the Swift that comes with the
+newest Xcode. Kite builds the package with that compiler, so the commands below
+check the package with Kite's compiler. Don't select a toolchain with
+`-toolchain` or `TOOLCHAINS`. A compiler upgrade comes with a newer stable
+Xcode, together with Kite.
 
 ## Build, test, and release commands
 
