@@ -136,3 +136,66 @@ Before builds and tests, reread the shared reservation list,
 [fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
 and check for automatic jobs. Record every attempt, with its exact revision, in
 its issue or PR.
+
+## Choosing the checks
+
+Ryan asked on 2026-12-16 for testing in proportion to each change. Run the
+smallest set of checks that would catch a mistake in the change, as section 4
+of the shared rules says, and reuse a passing result for the same commit,
+settings and toolchain instead of running it again.
+
+| Change | Checks |
+| --- | --- |
+| Markdown only, such as this file or the README | The documentation check, plus the README example build when it edits the README's Swift code |
+| Comments only, in Swift files | One `swift build`, which catches a slip outside the comment |
+| Settings, toolchain or minimum macOS, with no source change | The fast check |
+| Engine or test code | The fast check, plus each extra check below that guards what the change touches |
+
+**The documentation check** builds and runs nothing. Read the change as GitHub
+renders it, and check that every command, flag, path, name, version and link
+it gives exists and matches the code.
+
+**The fast check** is one clean build, then all the tests, from the repository
+root:
+
+```sh
+env -u TOOLCHAINS /usr/bin/swift package clean
+env -u TOOLCHAINS /usr/bin/swift build
+env -u TOOLCHAINS /usr/bin/swift test
+```
+
+A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
+
+**Extra checks.** Run each one only when the change touches what it guards.
+
+- **Fault patches** show that the tests would catch a rule breaking. Use them
+  when a change fixes a bug or adds or changes a rule of the engine's behavior,
+  such as when `UpdateCoordinator` updates a record, or how `CheckScheduler`
+  waits, retries, backs off or holds a network change. For each rule the change
+  adds or fixes, apply a temporary patch that breaks it (restoring the old code
+  is often enough), run `swift test`, confirm that a test fails, then revert
+  the patch. Rules the change doesn't touch need no patches.
+- **The repeat run** catches failures that depend on timing and show up only in
+  some runs. Use it when a change touches concurrency or timing: one pass at a
+  time in `UpdateCoordinator`, the scheduler's waits and cancellation, the
+  cross-process lock in `SharedStore`, or how the tests wait for that work.
+  Repeat only the suites that test the changed code, for example:
+
+  ```sh
+  env -u TOOLCHAINS /usr/bin/swift test --filter 'CheckSchedulerTests|UpdateCoordinatorTests' \
+    --maximum-repetitions 50 --repeat-until fail
+  ```
+
+- **The README example build** shows that the README's example still compiles
+  against the public interface. Use it when a change edits the README's Swift
+  code, or renames or changes a public declaration the example uses. Put the
+  README's host sketch and usage example in a scratch package outside the
+  checkout that depends on the checkout by path, add a stub for the
+  `readToken()` function the README leaves to the host, and run `swift build`
+  there. Version numbers and prose in the README aren't code, so they need only
+  the documentation check.
+
+**Load on the shared Mac.** Every check here is light. None measures speed, so
+none needs the Mac to itself, and each takes seconds to a few minutes. They
+still follow the shared reservation list above, so none runs during someone
+else's active reservation.
