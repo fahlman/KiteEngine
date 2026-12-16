@@ -28,7 +28,7 @@ describe them in the user's language.
 
 ## Requirements
 
-macOS 27.2.1 or later on Apple silicon, built with Xcode 27.2. The package has
+macOS 27.3 or later on Apple silicon, built with Xcode 27.3. The package has
 no dependencies. In a sandboxed app, the engine needs outgoing network access
 (`com.apple.security.network.client`).
 

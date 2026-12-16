@@ -85,39 +85,41 @@ The package is one module. Each file owns one area:
 
 ## Platform and toolchain
 
-Checked on 2026-12-09 on Apple's and Swift's release pages:
+Checked on 2026-12-16 on Apple's and Swift's release pages:
 - Apple's [Xcode requirements](https://developer.apple.com/xcode/system-requirements/)
-  list Xcode 27.2 with the macOS 27.2 SDK as the newest release. Xcode 27.3 is
-  beta 2.
+  list Xcode 27.3 with the macOS 27.3 SDK as the newest release.
+- Apple's [releases](https://developer.apple.com/news/releases/) list Xcode 27.3
+  (`27C47`) and macOS 27.3 (`26C62`) on 14 Dec 2026. A macOS 27.4 beta followed
+  on 15 Dec 2026.
 - Apple's [security releases](https://support.apple.com/en-us/100100) name macOS
-  27.2.1 (09 Nov 2026) as the latest macOS.
-- [Swift.org](https://www.swift.org/install/macos/) offers Swift 6.4.3.
+  27.3 (14 Dec 2026) as the latest macOS.
+- [Swift.org](https://www.swift.org/install/macos/) offers Swift 6.4.4.
 
 | Setting | Required value |
 | --- | --- |
-| Xcode | 27.2, build `27B52`, selected with `xcode-select` |
-| Swift compiler | Apple Swift 6.4.2 (`swiftlang-6.4.2.1.9`), the compiler bundled with Xcode 27.2; no separate toolchain |
+| Xcode | 27.3, build `27C47`, selected with `xcode-select` |
+| Swift compiler | Apple Swift 6.4.4 (`swiftlang-6.4.4.3.6`), the compiler bundled with Xcode 27.3; no separate toolchain |
 | Swift language mode | Swift 6 |
-| macOS SDK | 27.2 |
-| Minimum deployment target | macOS 27.2.1 |
+| macOS SDK | 27.3 |
+| Minimum deployment target | macOS 27.3 |
 | Architectures | `arm64` only |
 
 **Compiler exception.** For a project that builds no app, the shared rules call
-for the newest Swift, which is Swift.org's 6.4.3. This package stays on Xcode
-27.2's Swift 6.4.2, because it exists to be built into Mac apps, and the shared
-rules have a Mac app use the Swift that comes with the newest Xcode. Kite builds
-it with that compiler, so the commands below check the package with Kite's
-compiler. Ryan decided on 2026-12-13 that packages built into his Mac apps use
-the same Swift as the apps
+for the newest Swift from Swift.org. This package uses the Swift that comes with
+the newest Xcode instead, because it exists to be built into Mac apps, and the
+shared rules have a Mac app use that Swift. Kite builds it with that compiler,
+so the commands below check the package with Kite's compiler. Ryan decided on
+2026-12-13 that packages built into his Mac apps use the same Swift as the apps
 ([decision](https://github.com/fahlman/KiteEngine/pull/5#issuecomment-7664470677)).
-Don't select a toolchain with `-toolchain` or `TOOLCHAINS`. A compiler upgrade
-comes with a newer stable Xcode, together with Kite.
+Today the two agree: Xcode 27.3's Swift 6.4.4 is also Swift.org's newest
+release. Don't select a toolchain with `-toolchain` or `TOOLCHAINS`. A compiler
+upgrade comes with a newer stable Xcode, together with Kite.
 
 ## Build, test, and release commands
 
 Run these from the repository root. `swift` must be `/usr/bin/swift`, which runs
 the Xcode chosen with `xcode-select`: `swift --version` must report
-`swiftlang-6.4.2.1.9`, and `TOOLCHAINS` must be unset. Build output stays in
+`swiftlang-6.4.4.3.6`, and `TOOLCHAINS` must be unset. Build output stays in
 `.build/`.
 
 | Purpose | Command |
@@ -127,8 +129,8 @@ the Xcode chosen with `xcode-select`: `swift --version` must report
 
 `swift test` builds everything it needs first, including the test tool.
 
-- **Automated GitHub checks:** none. No runner has macOS 27.2.1 and Xcode 27.2,
-  so the local commands are required.
+- **Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
+  macOS 27.3 and Xcode 27.3, so the local commands are required.
 - **Release:** no release process is approved. Kite pins an exact reviewed
   commit on `main`. Tags and releases need Ryan's approval.
 
