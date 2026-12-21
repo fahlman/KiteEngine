@@ -190,6 +190,16 @@ import Testing
         }
         #expect(await http.requests.map(\.httpMethod) == ["GET"])
     }
+    /// Cloudflare answers 400, not 401, for a token it can't read. Any other 400
+    /// is about the request, not the token.
+    @Test(arguments: [(6003, DDNSError.authentication), (9106, .authentication), (9005, .http(400))])
+    func unreadableTokenIsRejected(code: Int, reason: DDNSError) async throws {
+        let body = Data("{\"success\":false,\"errors\":[{\"code\":\(code),\"message\":\"fixture\"}],\"messages\":[],\"result\":null}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: body, status: 400))])
+        await #expect(throws: reason) {
+            try await CloudflareClient(token: "cut", transport: http).checkRecordAccess(record(), context: PassContext())
+        }
+    }
     @Test func serverCooldownIsNotClampedToLocalRetryLimit() throws {
         do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
         catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
