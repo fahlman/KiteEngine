@@ -99,10 +99,12 @@ public final class CheckScheduler {
     /// change has a retry time, the check comes no sooner, so a path change, a
     /// save or a request from the other process can't start network work
     /// before the server and the back-off allow (Codex-F4 on fahlman/Kite#19).
+    /// No single wait is longer than the longest update interval. If a saved
+    /// limit is, the coordinator still holds the check that comes then.
     public func schedule(after seconds: TimeInterval) {
         let request = replace()
         let held = pending?.retry.map { $0.timeIntervalSince(now()) } ?? 0
-        let wait = max(seconds, held)
+        let wait = min(max(seconds, held), Configuration.longestInterval)
         planned = Task { [weak self] in
             guard let sleep = self?.sleep else { return }
             do { try await sleep(wait) } catch { return }
