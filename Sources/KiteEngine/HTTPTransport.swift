@@ -48,10 +48,12 @@ public final class SystemHTTPTransport: HTTPTransport {
 }
 
 public struct PassContext: Sendable {
+    /// The longest a pass may run.
+    static let timeLimit = Duration.seconds(120)
     public var deadline: ContinuousClock.Instant
     public var validate: @Sendable () async throws -> Void
     public init(validate: @escaping @Sendable () async throws -> Void = {}) {
-        deadline = ContinuousClock.now.advanced(by: .seconds(120)); self.validate = validate
+        deadline = ContinuousClock.now.advanced(by: Self.timeLimit); self.validate = validate
     }
     public func check() async throws {
         try Task.checkCancellation()

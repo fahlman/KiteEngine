@@ -89,6 +89,8 @@ public actor UpdateCoordinator {
         /// Makes the transport for one pass; address discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
         public var now: @Sendable () -> Date
+        /// How long a pass may run. Only tests shorten it.
+        var timeLimit = PassContext.timeLimit
         public init(token: @escaping @Sendable () throws -> String,
                     transport: @escaping @Sendable () -> any HTTPTransport = { SystemHTTPTransport() },
                     now: @escaping @Sendable () -> Date = { Date() }) {
@@ -152,22 +154,18 @@ public actor UpdateCoordinator {
             if active?.task == joined.task { active = nil }
             return try await check(manual: manual, freshContext: freshContext)
         }
-        let task = Task {
-            try await withThrowingTaskGroup(of: PassResult.self) { group in
-                group.addTask { try await self.perform(manual: manual, freshContext: freshContext) }
-                group.addTask { try await Task.sleep(for: .seconds(120)); throw DDNSError.timeout }
-                defer { group.cancelAll() }
-                guard let result = try await group.next() else { throw DDNSError.timeout }
-                return result
-            }
-        }
+        let deadline = ContinuousClock.now.advanced(by: dependencies.timeLimit)
+        let task = Task { try await perform(manual: manual, freshContext: freshContext, deadline: deadline) }
+        // Running out of time cancels the pass, which saves that reason and
+        // returns it like any other.
+        let timer = Task { try await Task.sleep(until: deadline); task.cancel() }
         active = (request, task)
         // By the time this resumes, a request that joined this pass may have
         // started the next one, which stays.
-        defer { if active?.task == task { active = nil } }
+        defer { timer.cancel(); if active?.task == task { active = nil } }
         return try await task.value
     }
-    private func perform(manual: Bool, freshContext: Bool) async throws -> PassResult {
+    private func perform(manual: Bool, freshContext: Bool, deadline: ContinuousClock.Instant) async throws -> PassResult {
         let lock = try store.lock()
         defer { withExtendedLifetime(lock) {} }
         let config = try store.configuration()
@@ -188,10 +186,11 @@ public actor UpdateCoordinator {
         do {
             let types = Set(records.map(\.type))
             let generation = try await network.context(policy: config.networkPolicy, types: types)
-            let context = PassContext { [network, ownership] in
+            var context = PassContext { [network, ownership] in
                 guard await ownership() else { throw DDNSError.networkChanged }
                 try await network.validate(generation, policy: config.networkPolicy, types: types)
             }
+            context.deadline = deadline
             let token = try dependencies.token()
             let transport = dependencies.transport()
             let client = CloudflareClient(token: token, transport: transport)
@@ -229,7 +228,8 @@ public actor UpdateCoordinator {
                 status.summary = config.dryRun ? .previewComplete : .allMatch
             } else { status.summary = .needAttention(failed: failed, of: records.count) }
         } catch {
-            let reason = DDNSError(error)
+            let ranOut = error is CancellationError && ContinuousClock.now >= deadline
+            let reason = ranOut ? DDNSError.timeout : DDNSError(error)
             status.summary = .stopped(reason)
             let finished = Set(status.outcomes.map(\.id))
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
