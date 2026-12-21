@@ -88,6 +88,23 @@ import KiteEngine
         #expect(try pass.store.status().lastCheck == edited)
     }
 
+    /// The address service sees no token, so its refusal says nothing about one.
+    /// Here its IPv6 host refuses: the IPv4 record is still updated, and the next
+    /// scheduled check runs.
+    @Test(arguments: [401, 403])
+    func refusedAddressRequestDoesNotBlockTheToken(status: Int) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.records[1].type = .AAAA
+        try pass.store.save(configuration)
+        await pass.services.refuseDiscovery(at: "api6.ipify.org", with: HTTPResponse(data: Data(), status: status))
+        let refused = try await pass.coordinator().check()
+        #expect(refused.kind == .completed && refused.status.blockedRevision == nil)
+        #expect(refused.status.outcomes.map(\.result) == [.updated, .failed(.http(status))])
+
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.lastCheck == later)
+    }
+
     @Test(arguments: [ExecutorRole.helper, .app])
     func onlyTheOwnerChecks(role: ExecutorRole) async throws {
         let pass = try PassHarness(); defer { pass.remove() }
@@ -779,6 +796,7 @@ private actor FakeServices: HTTPTransport {
     private(set) var listedNames: [String] = []
     private var contents: [String: String]
     private var answers: [String: HTTPResponse] = [:]
+    private var refusals: [String: HTTPResponse] = [:]
     private var onListing: (@Sendable (String) async throws -> Void)?
 
     init(names: [String]) { contents = Dictionary(uniqueKeysWithValues: names.map { ($0, "8.8.8.8") }) }
@@ -789,12 +807,16 @@ private actor FakeServices: HTTPTransport {
     /// Answers Cloudflare's listing for `name` with `response` instead, or as
     /// usual again if it's nil.
     func answer(_ name: String, with response: HTTPResponse?) { answers[name] = response }
+    /// Answers requests for the address at one of ipify's hosts with `response`.
+    func refuseDiscovery(at host: String, with response: HTTPResponse) { refusals[host] = response }
     /// Runs `action` whenever Cloudflare is asked to list a record, before it answers.
     func whenListing(_ action: @escaping @Sendable (String) async throws -> Void) { onListing = action }
 
     func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
         requests.append(request)
-        guard let url = request.url, url.host() == "api.cloudflare.com" else { return HTTPResponse(data: Data("1.1.1.1\n".utf8)) }
+        guard let url = request.url, url.host() == "api.cloudflare.com" else {
+            return refusals[request.url?.host() ?? ""] ?? HTTPResponse(data: Data("1.1.1.1\n".utf8))
+        }
         if request.httpMethod == "PATCH" {
             let id = url.lastPathComponent
             guard let name = contents.keys.first(where: { cloudflareID($0) == id }), let body = request.httpBody,

@@ -81,7 +81,6 @@ func validateHTTP(_ response: HTTPResponse) throws {
         }
         throw DDNSError.rateLimited(until)
     }
-    if response.status == 401 || response.status == 403 { throw DDNSError.authentication }
     guard (200...299).contains(response.status) else { throw DDNSError.http(response.status) }
 }
 
