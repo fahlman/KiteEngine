@@ -7,8 +7,10 @@ public struct SharedStore: Sendable {
     public let directory: URL
     public init(directory: URL) throws {
         self.directory = directory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { throw DDNSError.storage }
     }
     public func configuration() throws -> Configuration {
         let configuration = try read("Configuration.plist").map { try decode(Configuration.self, from: $0) } ?? Configuration()
@@ -59,8 +61,10 @@ public struct SharedStore: Sendable {
     }
     private func write<T: Encodable>(_ value: T, _ name: String) throws {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        let data = try encoder.encode(value)
-        try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+        do {
+            let data = try encoder.encode(value)
+            try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch { throw DDNSError.storage }
     }
     public func lock() throws -> RunLock { try RunLock(url: directory.appending(path: "Run.lock")) }
 }

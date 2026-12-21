@@ -35,6 +35,21 @@ import Testing
         #expect(throws: DDNSError.self) { try store.configuration() }
         #expect(try Data(contentsOf: url) == future)
     }
+    /// A host shows `.storage` as a problem with the saved settings. The file
+    /// system's own error would reach it as `.unexpected`.
+    @Test func failedSavesAreStorageProblems() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        // A folder in a file's place can't be replaced, or read as a file.
+        for name in ["Configuration.plist", "Status.plist"] {
+            try FileManager.default.createDirectory(at: directory.appending(path: "\(name)/folder"), withIntermediateDirectories: true)
+        }
+        #expect(throws: DDNSError.storage) { try store.save(Configuration()) }
+        #expect(throws: DDNSError.storage) { try store.save(UpdateStatus()) }
+        let file = directory.appending(path: "file"); try Data().write(to: file)
+        #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
+    }
     @Test func designatedNetworkPersistsAndNeedsARouter() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
