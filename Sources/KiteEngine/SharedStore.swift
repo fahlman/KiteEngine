@@ -10,9 +10,20 @@ public struct SharedStore: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
     }
+    /// The settings before any are saved. Every read gives this one value, in the
+    /// app and the helper alike, so a new revision always means an edit.
+    private static let unsaved: Configuration = {
+        var configuration = Configuration()
+        configuration.revision = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        return configuration
+    }()
     public func configuration() throws -> Configuration {
-        let configuration = try read("Configuration.plist").map { try decode(Configuration.self, from: $0) } ?? Configuration()
-        return try configuration.validated()
+        guard let data = try read("Configuration.plist") else { return Self.unsaved }
+        // A newer version's settings may not decode, so ask for their version first.
+        guard try decode(SchemaVersion.self, from: data).schemaVersion == Self.unsaved.schemaVersion else {
+            throw DDNSError.unsupportedSchema
+        }
+        return try decode(Configuration.self, from: data).validated()
     }
     public func status() throws -> UpdateStatus {
         guard let data = try read("Status.plist") else { return UpdateStatus() }
