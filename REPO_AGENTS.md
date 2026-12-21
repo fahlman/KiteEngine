@@ -261,7 +261,7 @@ issue:
 4. **Tag that commit and push only its tag:**
 
    ```sh
-   git tag -a <version> <commit> -m "[Claude] KiteEngine <version>"
+   git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>"
    git push --no-follow-tags origin refs/tags/<version>
    ```
 
