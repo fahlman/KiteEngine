@@ -177,6 +177,9 @@ public actor UpdateCoordinator {
         if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until, configuration: config) }
         if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock, configuration: config) }
         if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue, configuration: config) }
+        // Until this pass ends, the saved status stays the last one's, plus the
+        // writes this one confirms.
+        var saved = status
         let records = config.records.filter(\.enabled)
         status.configurationRevision = config.revision; status.runID = UUID()
         status.lastCheck = now; status.outcomes = []; status.cooldownUntil = nil
@@ -211,9 +214,15 @@ public actor UpdateCoordinator {
                     guard let observation = addresses[record.type] else { throw DDNSError.invalidAddress }
                     let outcome = try await client.update(record, address: observation.get(), dryRun: config.dryRun, context: context)
                     status.outcomes.append(outcome)
-                    if outcome.kind == .updated { status.lastUpdate = dependencies.now() }
-                    // Preserve confirmed writes even if a subsequent record fails or the process exits.
-                    try store.save(status)
+                    if outcome.kind == .updated {
+                        let updated = dependencies.now()
+                        status.lastUpdate = updated
+                        // Preserve confirmed writes even if a subsequent record fails or the process exits.
+                        // A failed save isn't this record's failure, so its result stands and the pass
+                        // goes on. The save that ends the pass reports the problem if it lasts.
+                        saved.confirm(outcome, at: updated)
+                        try? store.save(saved)
+                    }
                 } catch let error as DDNSError {
                     status.outcomes.append(RecordOutcome(id: record.id, result: .failed(error)))
                     switch error {

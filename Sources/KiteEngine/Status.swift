@@ -37,6 +37,7 @@ public struct UpdateStatus: Codable, Sendable {
     public static let currentSchema = 2
     public var schemaVersion = UpdateStatus.currentSchema
     public var configurationRevision: UUID?
+    /// Names the pass this status describes. It changes only when a pass ends.
     public var runID: UUID?
     public var lastCheck: Date?
     public var lastSuccessfulCheck: Date?
@@ -68,5 +69,14 @@ public struct UpdateStatus: Codable, Sendable {
             due = now
         }
         return max(1, max(due, cooldownUntil ?? .distantPast).timeIntervalSince(now))
+    }
+
+    /// Adds a write that a pass still running has confirmed. The rest goes on
+    /// describing the last pass that ended, so nobody takes the running one for
+    /// finished, and if it never ends, the next check is still due.
+    mutating func confirm(_ outcome: RecordOutcome, at date: Date) {
+        if let index = outcomes.firstIndex(where: { $0.id == outcome.id }) { outcomes[index] = outcome }
+        else { outcomes.append(outcome) }
+        lastUpdate = date
     }
 }
