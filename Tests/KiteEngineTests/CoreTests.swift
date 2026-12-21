@@ -175,6 +175,71 @@ import Testing
         }
         #expect(await http.requests.allSatisfy { $0.httpMethod == "GET" })
     }
+    /// One record is written only if the reply shows that it's the only match.
+    /// These replies hold one record, but their page details don't agree with
+    /// that, or with the page asked for.
+    @Test(arguments: [
+        #""result_info":{"page":1,"total_pages":1,"count":1,"total_count":2}"#,
+        #""result_info":{"page":1,"total_pages":1,"count":2,"total_count":1}"#,
+        #""result_info":{"page":2,"total_pages":2,"count":1,"total_count":1}"#,
+        #""result_info":{"page":1,"total_pages":0,"count":1,"total_count":1}"#,
+        #""result_info":{"page":1,"total_pages":1,"count":1,"total_count":0}"#,
+        #""messages":[]"#])
+    func incompleteListNeverWrites(details: String) async throws {
+        let reply = Data("{\"success\":true,\"result\":[\(wireRecord("8.8.8.8"))],\(details)}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: reply))])
+        await #expect(throws: DDNSError.invalidResponse) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    /// A listed record with another name or type, or an ID that isn't one, isn't
+    /// the configured record.
+    @Test(arguments: [
+        wireRecord("8.8.8.8", name: "other.example.com"),
+        wireRecord("8.8.8.8", id: "../zones"),
+        wireRecord("8.8.8.8").replacing("\"type\":\"A\"", with: "\"type\":\"CNAME\"")])
+    func anotherRecordIsNeverWritten(listed: String) async throws {
+        let reply = Data("{\"success\":true,\"result\":[\(listed)],\"result_info\":{\"page\":1,\"total_pages\":1,\"count\":1,\"total_count\":1}}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: reply))])
+        await #expect(throws: DDNSError.identityChanged) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    /// A write counts as an update only if the reply shows the same record with
+    /// the new address.
+    @Test(arguments: [
+        (single(content: "1.1.1.1", id: String(repeating: "c", count: 32)), DDNSError.identityChanged),
+        (single(content: "1.1.1.1", name: "other.example.com"), .identityChanged),
+        (single(content: "8.8.8.8"), .invalidResponse)])
+    func unconfirmedWriteIsNotAnUpdate(reply: HTTPResponse, reason: DDNSError) async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .success(reply)])
+        await #expect(throws: reason) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH"])
+    }
+    /// A write whose reply was lost is sent again only to the record it was for,
+    /// and only after reading that the record still has the old address.
+    @Test(arguments: [true, false]) func lostWriteIsRetriedOnlyOnTheSameRecord(same: Bool) async throws {
+        let current = same ? single(content: "8.8.8.8") : single(content: "8.8.8.8", id: String(repeating: "c", count: 32))
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.networkConnectionLost)),
+                                     .success(current), .success(single(content: "1.1.1.1"))])
+        let client = CloudflareClient(token: "fixture", transport: http)
+        if same {
+            let result = try await client.update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+            #expect(result.result == .updated)
+        } else {
+            await #expect(throws: DDNSError.identityChanged) {
+                try await client.update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+            }
+        }
+        let requests = await http.requests
+        #expect(requests.filter { $0.httpMethod == "PATCH" }.count == (same ? 2 : 1))
+        // After the listing, every request names the record it was for.
+        #expect(requests.dropFirst().allSatisfy { $0.url?.lastPathComponent == String(repeating: "b", count: 32) })
+    }
     @Test func mutationTimeoutReadsBackBeforeRetry() async throws {
         let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.timedOut)), .success(single(content: "1.1.1.1"))])
         let result = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
