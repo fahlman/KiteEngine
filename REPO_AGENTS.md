@@ -261,9 +261,15 @@ issue:
 4. **Tag that commit and push only its tag:**
 
    ```sh
-   git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>"
-   git push --no-follow-tags origin refs/tags/<version>
+   git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>" &&
+     git push --signed=false --no-follow-tags origin refs/tags/<version>:refs/tags/<version>
    ```
+
+   Stop if either command fails, including because the tag already exists here,
+   and record it on the release's issue. Never replace or delete that tag. If
+   only the push failed, run the push alone again, once
+   `git cat-file -p refs/tags/<version>` shows the approved commit and this
+   message.
 
 5. **Show that it's published.**
    `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` must
