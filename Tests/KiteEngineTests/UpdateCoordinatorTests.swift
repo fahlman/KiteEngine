@@ -152,6 +152,52 @@ import KiteEngine
         #expect(await saved.values == [[.updated]])
     }
 
+    /// While a pass runs, and after one that never ends, the saved status is the
+    /// last finished check's, plus the writes confirmed since. A reader can't
+    /// take the running pass for finished, and a host whose process exited
+    /// midway isn't told to wait an interval for the records it didn't reach.
+    @Test func unfinishedPassIsNotSavedAsAFinishedOne() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        await pass.services.change(one, to: "1.1.1.1"); await pass.services.change(two, to: "1.1.1.1")
+        let first = try await pass.coordinator().check().status
+        #expect(first.summary == .allMatch && first.lastUpdate == nil)
+
+        await pass.services.change(one, to: "8.8.8.8")
+        let midway = Recorder<UpdateStatus>()
+        let store = pass.store
+        await pass.services.whenListing { name in
+            if name == two { await midway.record(try store.status()) }
+        }
+        let later = pass.now.addingTimeInterval(301)
+        let second = try await pass.coordinator(at: later).check().status
+        #expect(second.runID != first.runID && second.lastCheck == later)
+
+        let seen = try #require(await midway.values.first)
+        #expect(seen.runID == first.runID && seen.lastCheck == first.lastCheck && seen.nextDue == first.nextDue)
+        #expect(seen.outcomes.map(\.result) == [.updated, .unchanged])
+        #expect(seen.lastUpdate == later)
+
+        // The process exited there: the next one's scheduled check runs at once.
+        try store.save(seen)
+        #expect(try await pass.coordinator(at: later).check().kind == .completed)
+    }
+
+    /// A status that can't be saved doesn't change what happened to a record, or
+    /// keep the next one from its update. If it still can't be saved when the
+    /// pass ends, the check fails.
+    @Test(arguments: [false, true]) func failedSaveIsNotARecordsFailure(lasts: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        await pass.services.whenListing { name in pass.allowSaving(name == two && !lasts) }
+        if lasts {
+            await #expect(throws: (any Error).self) { try await pass.coordinator().check() }
+        } else {
+            let status = try await pass.coordinator().check().status
+            #expect(status.outcomes.map(\.result) == [.updated, .updated])
+            #expect(status.summary == .allMatch)
+        }
+        #expect(await pass.services.patches == 2)
+    }
+
     @Test func networkChangeStopsThePassBeforeAnyWrite() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         let network = pass.network
@@ -786,6 +832,10 @@ private struct PassHarness {
                                  dependencies: .init(token: token, transport: { services }, now: { now }),
                                  ownership: ownership)
     }
+    /// Lets the store save in its folder, or not, as when the disk is full.
+    func allowSaving(_ allowed: Bool) {
+        try? FileManager.default.setAttributes([.posixPermissions: allowed ? 0o700 : 0o500], ofItemAtPath: directory.path)
+    }
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
 
@@ -804,6 +854,8 @@ private actor FakeServices: HTTPTransport {
     /// Requests for the address, to ipify.
     var discoveries: Int { requests.filter { $0.url?.host() != "api.cloudflare.com" }.count }
     func remove(_ name: String) { contents[name] = nil }
+    /// Points a record at `address`, as someone else's edit would.
+    func change(_ name: String, to address: String) { contents[name] = address }
     /// Answers Cloudflare's listing for `name` with `response` instead, or as
     /// usual again if it's nil.
     func answer(_ name: String, with response: HTTPResponse?) { answers[name] = response }
