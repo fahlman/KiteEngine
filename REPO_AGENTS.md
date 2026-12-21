@@ -35,8 +35,9 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
   credentials and depends on no app identity, App Group, Keychain group or XPC
   service.
 - **Users:** Kite, which pins an exact reviewed commit of this package.
-- **Key documents:** `README.md` says how an app uses the package. Kite's
-  documents own the update behavior, as [Project rules](#project-rules) says.
+- **Key documents:** `README.md` says how an app uses the package.
+  `Docs/Releasing.md` holds the release steps. Kite's documents own the update
+  behavior, as [Project rules](#project-rules) says.
 
 ## Toolchain
 
@@ -80,8 +81,25 @@ the Xcode chosen with `xcode-select`: `swift --version` must report
 
 `swift test` builds everything it needs first, including the test tool.
 
-- **Release:** an annotated version tag, made only as [Releases](#releases)
-  says. Each release needs Ryan's approval.
+### Release commands
+
+Read [Docs/Releasing.md](Docs/Releasing.md) before any release work. Its steps
+say when each command runs and what to do if one fails. Each release needs
+Ryan's approval, as [Releases](#releases) says.
+
+| Purpose | Command |
+| --- | --- |
+| Check that the commit is on `main` (step 1) | `git fetch origin`, then `git merge-base --is-ancestor <commit> origin/main` |
+| Read a local tag whose push failed (step 4) | `git cat-file -p refs/tags/<version>` |
+| Read the published tag (step 5) | `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` |
+| Resolve the published version in a scratch package (step 5) | `swift package resolve` |
+
+Step 4's commands tag the commit and push only its tag:
+
+```sh
+git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>" &&
+  git push --signed=false --no-follow-tags origin refs/tags/<version>:refs/tags/<version>
+```
 
 ## Checks
 
@@ -230,39 +248,9 @@ the commit that Kite's release pins.
   switch recorded here before it's added. Adding one is release work, so it
   needs Ryan's task.
 
-The release's owner takes these steps in order, recording each on the release's
-issue:
-
-1. **Find the commit.** It's the KiteEngine revision that Kite's release builds
-   against: the `revision` under KiteEngine's package `requirement` in Kite's
-   `Kite.xcodeproj/project.pbxproj`, on Kite's `main` or on the approved head of
-   the Kite pull request that sets it. After `git fetch origin`,
-   `git merge-base --is-ancestor <commit> origin/main` must succeed.
-2. **Run the release checks** from [Checks](#checks) on that commit, as one
-   light run.
-3. **Ask Ryan** through the coordinator, naming the version and the commit.
-4. **Tag that commit and push only its tag:**
-
-   ```sh
-   git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>" &&
-     git push --signed=false --no-follow-tags origin refs/tags/<version>:refs/tags/<version>
-   ```
-
-   Stop if either command fails, including because the tag already exists here,
-   and record it on the release's issue. Never replace or delete that tag. If
-   only the push failed, run the push alone again, once
-   `git cat-file -p refs/tags/<version>` shows the approved commit and this
-   message.
-
-5. **Show that it's published.**
-   `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` must
-   print the tag, and on its `^{}` line, the commit. Then, as one light run, a
-   scratch package outside the checkout that depends on
-   `.package(url: "https://github.com/fahlman/KiteEngine.git", exact: "<version>")`
-   must resolve it with `swift package resolve`, and its `Package.resolved` must
-   show that version at that commit.
-6. **Record** the version, tag, commit, checks and toolchain on the release's
-   issue, and tell the coordinator that Kite's release can use it.
+**Steps:** read [Docs/Releasing.md](Docs/Releasing.md) before any release work.
+The release's owner follows its six steps, from finding the commit to recording
+the published tag.
 
 ## Project rules
 
