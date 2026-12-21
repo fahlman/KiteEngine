@@ -88,6 +88,16 @@ import KiteEngine
         #expect(try pass.store.status().lastCheck == edited)
     }
 
+    @Test(arguments: [ExecutorRole.helper, .app])
+    func onlyTheOwnerChecks(role: ExecutorRole) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        // Background updates are off, so the helper doesn't own them; the app
+        // doesn't own them while the helper does.
+        #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).kind == .skipped)
+        #expect(await pass.services.requests.isEmpty)
+        #expect(try pass.store.status().lastCheck == nil)
+    }
+
     /// A Keychain that couldn't be read once doesn't stop scheduled checks for
     /// good: the next one finds it unlocked, with no edit or manual check.
     @Test func lockedKeychainIsTriedAgain() async throws {
@@ -102,16 +112,6 @@ import KiteEngine
         pass.token = { "fixture" }
         let later = pass.now.addingTimeInterval(301)
         #expect(try await pass.coordinator(at: later).check().status.summary == .allMatch)
-    }
-
-    @Test(arguments: [ExecutorRole.helper, .app])
-    func onlyTheOwnerChecks(role: ExecutorRole) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
-        // Background updates are off, so the helper doesn't own them; the app
-        // doesn't own them while the helper does.
-        #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).kind == .skipped)
-        #expect(await pass.services.requests.isEmpty)
-        #expect(try pass.store.status().lastCheck == nil)
     }
 
     @Test func rateLimitStopsThePassAndStartsACooldown() async throws {
