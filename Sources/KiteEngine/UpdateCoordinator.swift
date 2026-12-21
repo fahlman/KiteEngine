@@ -205,9 +205,13 @@ public actor UpdateCoordinator {
                 } catch is CancellationError { throw CancellationError() }
                 catch { addresses[type] = .failure(DDNSError(error)) }
             }
+            // A token can work in one zone and not in another, so a refusal ends
+            // the work in its zone, and the pass only once every zone refused.
+            var refusedZones: Set<String> = []
             for record in records {
                 do {
                     try await context.check()
+                    guard !refusedZones.contains(record.zoneID) else { throw DDNSError.authentication }
                     guard let observation = addresses[record.type] else { throw DDNSError.invalidAddress }
                     let outcome = try await client.update(record, address: observation.get(), dryRun: config.dryRun, context: context)
                     status.outcomes.append(outcome)
@@ -217,7 +221,10 @@ public actor UpdateCoordinator {
                 } catch let error as DDNSError {
                     status.outcomes.append(RecordOutcome(id: record.id, result: .failed(error)))
                     switch error {
-                    case .rateLimited, .authentication, .networkChanged, .timeout: throw error
+                    case .rateLimited, .networkChanged, .paused, .timeout: throw error
+                    case .authentication:
+                        refusedZones.insert(record.zoneID)
+                        if records.allSatisfy({ refusedZones.contains($0.zoneID) }) { throw error }
                     default: break
                     }
                 } catch is CancellationError { throw CancellationError() }
