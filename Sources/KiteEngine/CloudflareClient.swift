@@ -21,12 +21,6 @@ public struct CloudflareClient: Sendable {
     }
     private struct PageInfo: Decodable { var page: Int; var total_pages: Int; var count: Int; var total_count: Int }
     private struct ContentPatch: Encodable { var content: String }
-    private struct TokenInfo: Decodable { var status: String }
-
-    public func verifyToken(context: PassContext) async throws {
-        let envelope: Envelope<TokenInfo> = try await request(path: "user/tokens/verify", context: context)
-        guard envelope.result?.status == "active" else { throw DDNSError.authentication }
-    }
 
     func uniqueRecord(_ config: RecordConfiguration, context: PassContext) async throws -> CloudflareRecord {
         var match: CloudflareRecord?
@@ -61,6 +55,13 @@ public struct CloudflareClient: Sendable {
         return match
     }
 
+    /// Reads a record as an update does, without changing it. Reading each saved
+    /// record is how a host tests its token. It works with user and account API
+    /// tokens alike; Cloudflare's own verify endpoints each answer for only one
+    /// kind, and the account one needs an account ID (fahlman/Kite#9). It doesn't
+    /// show whether the token may edit the record.
+    /// - Throws: `DDNSError.authentication` if Cloudflare rejects the token or its
+    ///   access to the record's zone.
     public func checkRecordAccess(_ config: RecordConfiguration, context: PassContext) async throws {
         _ = try await uniqueRecord(config, context: context)
     }

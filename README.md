@@ -21,10 +21,11 @@ interface, without Kite's menu bar design.
 - Keeps settings and status as property lists in a folder your app chooses.
 
 Your app supplies the interface, the folder, and a zone-scoped Cloudflare API
-token with DNS editing permission. The engine stores no credentials, and it
-contacts only ipify and Cloudflare's API. Results and problems come back as
-typed values (`UpdateStatus` and `DDNSError`), never sentences, so your app can
-describe them in the user's language.
+token with DNS editing permission. A user API token and an account API token both
+work. The engine stores no credentials, and it contacts only ipify and
+Cloudflare's API. Results and problems come back as typed values (`UpdateStatus`
+and `DDNSError`), never sentences, so your app can describe them in the user's
+language.
 
 ## Requirements
 

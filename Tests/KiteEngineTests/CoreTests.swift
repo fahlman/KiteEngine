@@ -181,6 +181,23 @@ import Testing
         #expect(result.kind == .updated)
         #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH", "GET"])
     }
+    /// Cloudflare issues tokens to a user and to an account, and each kind has a
+    /// verify endpoint that rejects the other. A token test reads the record
+    /// instead, so both kinds pass, and nothing is written (fahlman/Kite#9).
+    @Test(arguments: TokenKind.allCases) func tokenTestAcceptsBothKinds(_ kind: TokenKind) async throws {
+        let cloudflare = TokenKindTransport()
+        try await CloudflareClient(token: kind.token, transport: cloudflare).checkRecordAccess(record(), context: PassContext())
+        let requests = await cloudflare.requests
+        #expect(requests.map(\.httpMethod) == ["GET"])
+        #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer \(kind.token)")
+    }
+    /// An unknown or expired token gets 401, and one without access to the zone 403.
+    @Test(arguments: [401, 403]) func tokenTestReportsARejectedToken(status: Int) async throws {
+        let http = FixtureTransport([.success(HTTPResponse(data: Data(), status: status))])
+        await #expect(throws: DDNSError.authentication) {
+            try await CloudflareClient(token: "fixture", transport: http).checkRecordAccess(record(), context: PassContext())
+        }
+    }
     @Test func changedContextPreventsMutation() async throws {
         let http = FixtureTransport([.success(list(content: "8.8.8.8"))])
         let gate = ContextGate()
@@ -242,6 +259,30 @@ import Testing
 }
 
 private final class TestBundleMarker {}
+
+/// The two kinds of Cloudflare API token, told apart by their prefixes.
+enum TokenKind: CaseIterable, Sendable {
+    case user, account
+    var token: String {
+        switch self {
+        case .user: "cfut_fixture"
+        case .account: "cfat_fixture"
+        }
+    }
+}
+/// Answers as Cloudflare does for a working token of either kind: records are
+/// readable, and each verify endpoint accepts only its own kind.
+private actor TokenKindTransport: HTTPTransport {
+    private(set) var requests: [URLRequest] = []
+    func send(_ request: URLRequest, limit: Int) throws -> HTTPResponse {
+        requests.append(request)
+        let path = request.url?.path() ?? "", token = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        if path.hasSuffix("/dns_records") { return list(content: "8.8.8.8") }
+        let kind = path.hasSuffix("/user/tokens/verify") ? TokenKind.user : .account
+        guard path.hasSuffix("/tokens/verify"), token == "Bearer \(kind.token)" else { return HTTPResponse(data: Data(), status: 401) }
+        return HTTPResponse(data: Data("{\"success\":true,\"result\":{\"id\":\"fixture\",\"status\":\"active\"}}".utf8))
+    }
+}
 
 private actor ContextGate {
     var calls = 0
