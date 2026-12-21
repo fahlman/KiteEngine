@@ -606,10 +606,10 @@ import KiteEngine
         #expect(await pass.services.discoveries == 1)
     }
 
-    /// Codex-F7 on fahlman/Kite#19: a new installation has saved no settings,
-    /// so each read of them makes up a new revision. The app's checks pass over
-    /// no records an ordinary interval apart, with no request, rather than every
-    /// second. The first real save brings a prompt check, and its pass runs.
+    /// Codex-F7 on fahlman/Kite#19: a new installation has saved no settings.
+    /// The app's checks pass over no records an ordinary interval apart, with no
+    /// request, rather than every second. The first real save brings a prompt
+    /// check, and its pass runs.
     @MainActor @Test func newInstallationChecksAnIntervalApartUntilItsFirstSave() async throws {
         let pass = try PassHarness(saving: false); defer { pass.remove() }
         let timers = SchedulerHarness(startingAt: pass.now)
