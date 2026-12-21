@@ -127,8 +127,17 @@ the Xcode chosen with `xcode-select`: `swift --version` must report
 
 - **Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
   macOS 27.3 and Xcode 27.3, so the local commands are required.
-- **Release:** no release process is approved. Kite pins an exact reviewed
-  commit on `main`. Tags and releases need Ryan's approval.
+- **Release:** an annotated version tag, made only as [Releasing](#releasing)
+  says. Each release needs Ryan's approval.
+
+**Tools.** Where each tool these commands need lives, and how to get it back if
+it goes missing:
+
+| Tool | Where it is | If it goes missing |
+| --- | --- | --- |
+| Xcode, the version recorded above | `/Applications/Xcode.app`, selected with `xcode-select`: `xcode-select -p` prints `/Applications/Xcode.app/Contents/Developer` | Ryan reinstalls that version from the Mac App Store or Apple's developer downloads, opens it once to finish its setup, then selects it with `sudo xcode-select -s /Applications/Xcode.app`. These steps need his Apple Account and password. |
+| `swift` and `git` | `/usr/bin/swift` and `/usr/bin/git`, which are part of macOS and run the selected Xcode's Swift and Git | Restore Xcode, as above. |
+| `gh`, for the release steps | `/opt/local/bin/gh`, installed with MacPorts | Ryan reinstalls it with `sudo port install gh` and signs in with `gh auth login`. |
 
 Before builds and tests, reread the shared reservation list,
 [fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
@@ -148,6 +157,7 @@ settings and toolchain instead of running it again.
 | Comments only, in Swift files | One `env -u TOOLCHAINS /usr/bin/swift build --build-tests`, which compiles the tests too without running them, to catch a slip outside a comment in any target |
 | Settings, toolchain or minimum macOS, with no source change | The fast check |
 | Engine or test code | The fast check, plus each extra check below that guards what the change touches |
+| A release, before its tag | The fast check and the README example build, on the exact commit to be tagged, in a fresh detached worktree |
 
 **The documentation check** builds and runs nothing. Read the change as GitHub
 renders it, and check that every command, flag, path, name, version and link
@@ -191,7 +201,8 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
 
 - **The README example build** shows that the README's example still compiles
   against the public interface. Use it when a change edits the README's Swift
-  code, or renames or changes a public declaration the example uses. Put the
+  code, or renames or changes a public declaration the example uses, and before
+  each release. Put the
   README's host sketch and usage example in a scratch package outside the
   checkout that depends on the checkout by path, add a stub for the
   `readToken()` function the README leaves to the host, and run `swift build`
@@ -202,3 +213,64 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
 none needs the Mac to itself, and each takes seconds to a few minutes. They
 still follow the shared reservation list above, so none runs during someone
 else's active reservation.
+
+## Releasing
+
+A KiteEngine release is an annotated version tag on a commit of `main`. It has
+no GitHub release, download or signing of its own, because KiteEngine is
+compiled into Kite and signed with it. Kite pins an exact KiteEngine commit, and
+a package is released before the app that uses it, so a KiteEngine tag goes on
+the commit that Kite's release pins.
+
+- **Approval:** each release needs Ryan's own yes, naming the version and the
+  commit. Approval to merge isn't approval to release.
+- **Tags:** `X.Y.Z`, with no `v`, such as `0.1.0`. Each tag is annotated, with
+  a message that names its author and version, such as
+  `[Claude] KiteEngine 0.1.0`, and isn't signed. A tag is never moved or
+  deleted; fixing a mistaken tag is Ryan's decision.
+- **Tag protection:** no tag is made until the tag ruleset "Protect release
+  tags" is active. It covers every tag (`~ALL`) and blocks deleting, moving or
+  force-pushing one. It has no bypass, so it binds Claude and Codex too.
+  Creating or changing it is a repository setting, so it's Ryan's decision. To
+  check it, find its ID with `gh api repos/fahlman/KiteEngine/rulesets`. Then
+  `gh api repos/fahlman/KiteEngine/rulesets/<ID>` must show target `tag`,
+  enforcement `active`, `~ALL` under `conditions.ref_name.include` with nothing
+  under `exclude`, the `deletion`, `update` and `non_fast_forward` rules, and
+  no bypass actors.
+- **Release paths and holds:** releases are published only by hand: an agent
+  pushes a tag, after Ryan's yes. KiteEngine has no workflow,
+  scheduled job or other automation, so nothing can release on its own and
+  there's no job switch:
+  `gh api repos/fahlman/KiteEngine/actions/workflows --jq .total_count` prints
+  `0`. A written hold, here or on the release's issue, binds the hand path:
+  never tag through one. A workflow or job that could tag or publish needs a
+  switch recorded here before it's added. Adding one is release work, so it
+  needs Ryan's task.
+
+The release's owner takes these steps in order, recording each on the release's
+issue:
+
+1. **Find the commit.** It's the KiteEngine revision that Kite's release builds
+   against: the `revision` under KiteEngine's package `requirement` in Kite's
+   `Kite.xcodeproj/project.pbxproj`, on Kite's `main` or on the approved head of
+   the Kite pull request that sets it. After `git fetch origin`,
+   `git merge-base --is-ancestor <commit> origin/main` must succeed.
+2. **Run the release checks** from [Choosing the checks](#choosing-the-checks)
+   on that commit, as one light run.
+3. **Ask Ryan** through the coordinator, naming the version and the commit.
+4. **Tag that commit and push only its tag:**
+
+   ```sh
+   git tag -a <version> <commit> -m "[Claude] KiteEngine <version>"
+   git push --no-follow-tags origin refs/tags/<version>
+   ```
+
+5. **Show that it's published.**
+   `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` must
+   print the tag, and on its `^{}` line, the commit. Then, as one light run, a
+   scratch package outside the checkout that depends on
+   `.package(url: "https://github.com/fahlman/KiteEngine.git", exact: "<version>")`
+   must resolve it with `swift package resolve`, and its `Package.resolved` must
+   show that version at that commit.
+6. **Record** the version, tag, commit, checks and toolchain on the release's
+   issue, and tell the coordinator that Kite's release can use it.
