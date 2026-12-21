@@ -86,7 +86,12 @@ func validateHTTP(_ response: HTTPResponse) throws {
 }
 
 func isTransient(_ error: any Error) -> Bool {
-    if let error = error as? URLError { return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code) }
+    // `cannotFindHost` is how URLSession reports a failed name lookup, which is
+    // common for a moment after the network changes, just when a check runs.
+    if let error = error as? URLError {
+        return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                .notConnectedToInternet].contains(error.code)
+    }
     if case .http(let code) = error as? DDNSError { return (500...599).contains(code) }
     return false
 }
