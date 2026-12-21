@@ -79,7 +79,8 @@ func validateHTTP(_ response: HTTPResponse) throws {
                 if let date = formatter.date(from: value) { until = max(now.addingTimeInterval(1), date) }
             }
         }
-        throw DDNSError.rateLimited(until)
+        // No wait is longer than the longest update interval.
+        throw DDNSError.rateLimited(min(until, now.addingTimeInterval(Configuration.longestInterval)))
     }
     if response.status == 401 || response.status == 403 { throw DDNSError.authentication }
     guard (200...299).contains(response.status) else { throw DDNSError.http(response.status) }

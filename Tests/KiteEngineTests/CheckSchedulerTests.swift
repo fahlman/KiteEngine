@@ -351,6 +351,14 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
     }
 
+    /// No single wait is longer than the longest update interval.
+    @Test func plannedWaitIsCapped() async {
+        let harness = SchedulerHarness(), scheduler = harness.makeScheduler()
+        defer { harness.close(scheduler) }
+        scheduler.schedule(after: 172_800)
+        #expect(await harness.next() == .waiting(86_400))
+    }
+
     /// Codex-F2: a planned check whose wait ends just as a newer request
     /// replaces it starts nothing, though its wait returned normally.
     @Test func replacedWakeStartsNoCheck() async {
