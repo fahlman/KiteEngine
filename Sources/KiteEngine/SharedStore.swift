@@ -16,18 +16,20 @@ public struct SharedStore: Sendable {
     }
     public func status() throws -> UpdateStatus {
         guard let data = try read("Status.plist") else { return UpdateStatus() }
-        // A newer version's file is kept and not read.
-        let version = try decode(SchemaVersion.self, from: data).schemaVersion
-        if version < UpdateStatus.currentSchema { return olderStatus(data) }
-        guard version == UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
-        return try decode(UpdateStatus.self, from: data)
+        // A newer version's file is kept and not read. One with no version in it
+        // is damaged, not newer.
+        let version = (try? decode(SchemaVersion.self, from: data))?.schemaVersion ?? 0
+        guard version <= UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
+        if version == UpdateStatus.currentSchema, let status = try? decode(UpdateStatus.self, from: data) { return status }
+        return guardsOnly(data)
     }
     /// A file from an older version saved its summary and outcomes as English sentences,
-    /// which aren't read; the next check replaces them. Its scheduling guards are kept,
+    /// which aren't read, and a damaged one can't be read whole. A status holds no settings,
+    /// so neither stops the checks; the next one replaces it. Its scheduling guards are kept,
     /// because every check must honor them: a server cooldown, a credential or settings
     /// block, and the due date of the settings it last checked (Codex-F1, fahlman/Kite#5).
     /// If even those can't be read, the file reads as no status.
-    private func olderStatus(_ data: Data) -> UpdateStatus {
+    private func guardsOnly(_ data: Data) -> UpdateStatus {
         var status = UpdateStatus()
         guard let guards = try? decode(SchedulingGuards.self, from: data) else { return status }
         status.configurationRevision = guards.configurationRevision
