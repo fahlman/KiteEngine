@@ -167,6 +167,27 @@ import KiteEngine
         #expect(await pass.services.patches == 0)
     }
 
+    /// URLSession ends a cancelled request with `URLError.cancelled`, not
+    /// `CancellationError`. On the last record, no later step notices the
+    /// cancellation, so the pass must tell it from a failed connection.
+    @Test func cancellingTheLastRequestInterruptsThePass() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { name in
+            guard name == two else { return }
+            started.yield()
+            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+        }
+        let coordinator = pass.coordinator()
+        let check = Task { try await coordinator.check() }
+        for await _ in listing { break }
+        await coordinator.cancel()
+        _ = try? await check.value
+        let status = try pass.store.status()
+        #expect(status.summary == .stopped(.cancelled))
+        #expect(status.outcomes.map(\.result) == [.updated, .notCompleted(.cancelled)])
+    }
+
     @Test func ineligibleNetworkMakesNoRequests() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         await pass.network.pause()

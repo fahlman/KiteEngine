@@ -220,8 +220,13 @@ public actor UpdateCoordinator {
                     case .rateLimited, .authentication, .networkChanged, .timeout: throw error
                     default: break
                     }
-                } catch is CancellationError { throw CancellationError() }
-                catch { status.outcomes.append(RecordOutcome(id: record.id, result: .failed(DDNSError(error)))) }
+                } catch {
+                    // Cancelling the pass ends its request with the transport's own
+                    // error, `URLError.cancelled` from URLSession. That stops the
+                    // pass; it isn't this record's failure.
+                    try Task.checkCancellation()
+                    status.outcomes.append(RecordOutcome(id: record.id, result: .failed(DDNSError(error))))
+                }
             }
             let failed = status.outcomes.filter { $0.kind == .failed }.count
             if failed == 0 {
