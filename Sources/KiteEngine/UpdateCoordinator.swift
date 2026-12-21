@@ -171,6 +171,7 @@ public actor UpdateCoordinator {
         var status = try store.status()
         guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner, configuration: config) }
         let now = dependencies.now()
+        status.dropTimesFromLaterClock(now: now)
         if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until, configuration: config) }
         if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock, configuration: config) }
         if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue, configuration: config) }
