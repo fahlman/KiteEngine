@@ -189,8 +189,9 @@ public actor UpdateCoordinator {
     private func readEveryRecord(in locked: LockedStore) async throws -> Int {
         let config = try store.configuration()
         var status = try store.status()
+        let now = dependencies.now()
         // Like a manual check, only the server's limit holds a test back.
-        if case .serverLimit(let until)? = status.hold(configuration: config, manual: true, now: dependencies.now()) {
+        if case .serverLimit(let until)? = status.hold(configuration: config, manual: true, now: now) {
             throw DDNSError.rateLimited(until)
         }
         let client = CloudflareClient(token: try dependencies.token(), transport: dependencies.transport())
