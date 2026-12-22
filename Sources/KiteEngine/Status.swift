@@ -62,8 +62,11 @@ public struct UpdateStatus: Codable, Sendable {
         guard let cooldownUntil, cooldownUntil > now else { return nil }
         return cooldownUntil
     }
-    /// Keeps the limit the server just set. No check is due before it ends.
-    mutating func limit(until: Date) {
+    /// Keeps the limit the server set at `now`. No check is due before it ends.
+    mutating func limit(until: Date, now: Date) {
+        // If a later clock dated the last check, no saved time counts, and this
+        // limit has to.
+        if let lastCheck, lastCheck > now { self.lastCheck = nil; nextDue = nil }
         cooldownUntil = until; nextDue = max(nextDue ?? until, until)
     }
 

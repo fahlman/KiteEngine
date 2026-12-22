@@ -523,6 +523,21 @@ import KiteEngine
         #expect(try await pass.coordinator(at: limitEnds).testToken() == 2)
     }
 
+    /// A limit that a token test meets counts even if the clock was set back since
+    /// the last check. The due date the later clock left still doesn't.
+    @Test func tokenTestKeepsTheServerLimitAfterTheClockIsSetBack() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        // A check ran while the clock was a day ahead.
+        _ = try await pass.coordinator(at: pass.now.addingTimeInterval(86_400)).check()
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
+        await #expect(throws: DDNSError.self) { try await pass.coordinator().testToken() }
+        await pass.services.answer(one, with: nil)
+        let limitEnds = try #require(pass.store.status().cooldownUntil)
+
+        #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: limitEnds))
+        #expect(try await pass.coordinator(at: limitEnds).check().ending == .completed)
+    }
+
     /// What stops a token test reaches the host and isn't saved: whether checks
     /// stop for a rejected token stays the next check's decision.
     @Test func tokenTestReportsWhatStoppedIt() async throws {
