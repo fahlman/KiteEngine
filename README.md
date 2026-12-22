@@ -66,19 +66,13 @@ final class Updates {
             ownership: { true })                // whether this process may update now
         self.store = store; self.network = network; self.coordinator = coordinator
         scheduler = CheckScheduler(
-            check: { [weak self] manual, fresh in
-                // `fresh` is true while a network change is pending.
-                let result = try await coordinator.check(manual: manual, freshContext: fresh)
-                try Task.checkCancellation()    // a newer request replaced this check
-                self?.status = result.status
-                return .checked(result)
-            },
+            coordinator: coordinator,
             // The engine's rule for a process that runs its own checks, as
             // Kite's helper does: the due date in the status this check
             // returned, judged by the settings it read, or a retry soon if
             // the check threw.
             delay: { outcome in CheckScheduler.helperDelay(after: outcome) },
-            cancelPass: { await coordinator.cancel() })
+            onResult: { [weak self] result in self?.status = result.status })
     }
 
     /// The first network path arrives as a change, which brings a fresh check.
@@ -147,16 +141,20 @@ The example keeps the engine's rules for your app:
   change, the observer takes in no newer one, so a check run inside it could
   still write the previous connection's address. The callback only calls
   `networkChanged()`, which stops the running pass and plans a check.
-- **Return the coordinator's result.** The scheduler keeps a network change
-  pending until a pass on the new network completes. Until then, it asks for
-  fresh checks, which run even if the next check isn't due yet. A failed save, a
-  busy lock, a server cooldown or a newer request leaves the change pending, and
-  after a server limit the scheduler retries no sooner than the server allows,
-  waiting longer if limits repeat. Pass `fresh` on as `freshContext`, and return
-  the result as `.checked(result)` so the scheduler knows how the pass ended.
-- **Show only current results.** When a newer request replaces a check, the
-  scheduler cancels the check's task, and what it learned is out of date. Check
-  for cancellation before you show it.
+- **Let the scheduler run the coordinator.** Given the coordinator, it passes each
+  check on to it, and stops the running pass when a newer request needs that. It
+  keeps a network change pending until a pass on the new network completes. Until
+  then, it asks for fresh checks, which run even if the next check isn't due yet.
+  A failed save, a busy lock, a server cooldown or a newer request leaves the
+  change pending, and after a server limit the scheduler retries no sooner than
+  the server allows, waiting longer if limits repeat.
+- **Ask another process only through your own `check`.** If another process
+  sometimes checks instead, as with Kite's app and its helper, use the initializer
+  that takes a `check` closure. When it checks here, pass `fresh` on as
+  `freshContext` and return the result as `.checked(result)`, so the scheduler
+  knows how the pass ended. When it asks the other process, return `.delegated`.
+- **Show results from `onResult`.** When a newer request replaces a check, what
+  that check learned is out of date, so the scheduler doesn't pass it on.
 - **Capture weakly, and keep your object.** The observer keeps your callback, and
   the scheduler keeps its closures, so capture your own object weakly in them. A
   network callback that strongly holds the observer, the coordinator (which
