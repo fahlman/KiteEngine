@@ -16,9 +16,9 @@ extension PassContext {
         #expect(configuration.networkPolicy == .followCurrent)
         #expect(!configuration.backgroundUpdatesRequested)
         var invalid = configuration; invalid.updateIntervalSeconds = 59
-        #expect(throws: DDNSError.self) { try invalid.validated() }
+        #expect(throws: DDNSError.invalidConfiguration(.limits)) { try invalid.validated() }
         var duplicate = configuration; duplicate.records = [record(), record()]
-        #expect(throws: DDNSError.self) { try duplicate.validated() }
+        #expect(throws: DDNSError.invalidConfiguration(.duplicateRecord)) { try duplicate.validated() }
     }
     /// A new installation reads its settings many times before the first save. A
     /// host that reloads them, in either process, mustn't see that as an edit.
@@ -37,8 +37,11 @@ extension PassContext {
     @Test func namesAndIDNA() throws {
         #expect(try DNSName.normalize("HOME.Example.COM.") == "home.example.com")
         #expect(try DNSName.normalize("bücher.example") == "xn--bcher-kva.example")
-        for name in ["", "a..com", "bad/name.com", "user@example.com", "example.com?x", "-bad.example"] {
-            #expect(throws: DDNSError.self) { try DNSName.normalize(name) }
+        for name in ["", "bad/name.com", "user@example.com", "example.com?x"] {
+            #expect(throws: DDNSError.invalidConfiguration(.dnsName)) { try DNSName.normalize(name) }
+        }
+        for name in ["a..com", "-bad.example"] {
+            #expect(throws: DDNSError.invalidConfiguration(.fullDNSName)) { try DNSName.normalize(name) }
         }
     }
     @Test func binaryPersistenceAndUnknownSchemaPreserved() async throws {
@@ -82,7 +85,7 @@ extension PassContext {
         config = try await store.withLock { try $0.save(config) }
         #expect(try store.configuration() == config)
         config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
-        #expect(throws: DDNSError.self) { try config.validated() }
+        #expect(throws: DDNSError.invalidConfiguration(.noNetworkChosen)) { try config.validated() }
     }
     enum Unreadable: CaseIterable, Sendable { case newerSettings, damagedSettings, newerStatus }
     /// Settings that a host couldn't load are never saved over, and nor are good
@@ -326,11 +329,22 @@ extension PassContext {
         }
         #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH"])
     }
+    /// How a write can end without saying whether the record changed.
+    enum UnknownEnd: CaseIterable, Sendable {
+        case lostConnection, badGateway
+        var reply: Result<HTTPResponse, any Error> {
+            switch self {
+            case .lostConnection: .failure(URLError(.networkConnectionLost))
+            case .badGateway: .success(HTTPResponse(data: Data(), status: 502))
+            }
+        }
+    }
     /// A write whose reply was lost is sent again only to the record it was for,
     /// and only after reading that the record still has the old address.
-    @Test(arguments: [true, false]) func lostWriteIsRetriedOnlyOnTheSameRecord(same: Bool) async throws {
+    @Test(arguments: [true, false], UnknownEnd.allCases)
+    func lostWriteIsRetriedOnlyOnTheSameRecord(same: Bool, end: UnknownEnd) async throws {
         let current = same ? single(content: "8.8.8.8") : single(content: "8.8.8.8", id: String(repeating: "c", count: 32))
-        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.networkConnectionLost)),
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), end.reply,
                                      .success(current), .success(single(content: "1.1.1.1"))])
         let client = CloudflareClient(token: "fixture", transport: http)
         if same {
@@ -349,7 +363,7 @@ extension PassContext {
     @Test func mutationTimeoutReadsBackBeforeRetry() async throws {
         let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.timedOut)), .success(single(content: "1.1.1.1"))])
         let result = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
-        #expect(result.kind == .updated)
+        #expect(result.result == .confirmedAfterReconnecting)
         #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH", "GET"])
     }
     /// Cloudflare issues tokens to a user and to an account, and each kind has a
@@ -405,6 +419,11 @@ extension PassContext {
             Issue.record("Expected cooldown")
         } catch DDNSError.rateLimited(let until) { #expect((-5...1).contains(until.timeIntervalSinceNow)) }
     }
+    /// A limit with no time, or one that can't be read, lasts five minutes.
+    @Test(arguments: [nil, "soon"] as [String?]) func limitWithoutATimeLastsFiveMinutes(retryAfter: String?) throws {
+        do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: retryAfter)); Issue.record("Expected cooldown") }
+        catch DDNSError.rateLimited(let until) { #expect((290...300).contains(until.timeIntervalSinceNow)) }
+    }
     /// The wait a server asks for is capped at the longest update interval.
     @Test(arguments: ["172800", "99999999999", "Fri, 31 Dec 9999 23:59:59 GMT"])
     func retryAfterIsCapped(retryAfter: String) throws {
@@ -452,7 +471,7 @@ extension PassContext {
 }
 
 // `Dependencies.timeLimit` is internal, so this lives here too.
-@Suite struct PassTimeLimitTests {
+@Suite(.timeLimit(.minutes(1))) struct PassTimeLimitTests {
     /// A pass that runs out of time saves that as its reason, and returns it as
     /// interrupted, so a pending network change stays pending. Here its only
     /// record's request is the one stopped, which must not count as a failed
@@ -471,12 +490,13 @@ extension PassContext {
         #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])
     }
 
-    /// Gives an address, but Cloudflare never answers. That request ends only when
-    /// its pass is cancelled, and with the error URLSession gives then.
+    /// Gives an address, but Cloudflare doesn't answer in time. That request should
+    /// end when its pass is cancelled, with the error URLSession gives then. If
+    /// nothing cancels it, it ends by itself, so the test fails and doesn't hang.
     private struct SilentTransport: HTTPTransport {
         func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
             guard request.url?.host() == "api.cloudflare.com" else { return HTTPResponse(data: Data("8.8.8.8".utf8)) }
-            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+            do { try await Task.sleep(for: .seconds(30)) } catch { throw URLError(.cancelled) }
             throw DDNSError.invalidResponse
         }
     }
@@ -488,7 +508,7 @@ extension PassContext {
     }
 }
 
-@Suite struct ProcessLockTests {
+@Suite(.timeLimit(.minutes(1))) struct ProcessLockTests {
     @Test func anotherProcessCannotEnterAndCrashReleasesLock() async throws {
         let store = try SharedStore.temporary(); defer { store.remove() }
         // The KiteEngineTestLockHolder tool is built next to this test bundle.

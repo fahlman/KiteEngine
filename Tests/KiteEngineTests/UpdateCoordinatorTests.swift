@@ -4,7 +4,7 @@ import KiteEngine
 
 /// The shared rules that decide whether a pass may write DNS, run through
 /// `UpdateCoordinator` with every outside part replaced.
-@Suite struct UpdateCoordinatorTests {
+@Suite(.timeLimit(.minutes(1))) struct UpdateCoordinatorTests {
     enum CredentialProblem: Sendable { case missing, rejected }
     enum OlderGuard: Sendable, CaseIterable { case none, cooldown, credentialBlock, dueDate }
 
@@ -145,6 +145,8 @@ import KiteEngine
         // Scheduled checks stay blocked, even after the interval has passed.
         let later = pass.now.addingTimeInterval(3_600)
         #expect(try await pass.coordinator(at: later).check().ending == .skipped(.credentialBlock))
+        // So does a network change's check, which can't mend a token.
+        #expect(try await pass.coordinator(at: later).check(freshContext: true).ending == .skipped(.credentialBlock))
         #expect(try pass.store.status().lastCheck == pass.now)
         // A manual check tries again.
         _ = try await pass.coordinator(at: later).check(manual: true)
@@ -212,6 +214,19 @@ import KiteEngine
         #expect(await pass.services.patches == 0)
         #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: cooldown))
         #expect(await pass.services.listedNames == [one])
+    }
+
+    /// The address service can set a limit too. That stops the pass before it asks
+    /// Cloudflare anything, and holds the next check back like Cloudflare's own.
+    @Test func addressServiceLimitStopsThePass() async throws {
+        let pass = try await PassHarness(); defer { pass.remove() }
+        await pass.services.refuseDiscovery(at: "api.ipify.org", with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
+        let result = try await pass.coordinator().check()
+        let cooldown = try #require(result.status.cooldownUntil)
+        #expect(result.ending == .rateLimited(until: cooldown))
+        #expect(result.status.outcomes.map(\.result) == [.notCompleted(.rateLimited(cooldown)), .notCompleted(.rateLimited(cooldown))])
+        #expect(await pass.services.listedNames.isEmpty)
+        #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: cooldown))
     }
 
     @Test func aFailedRecordDoesNotStopTheNext() async throws {
@@ -324,7 +339,7 @@ import KiteEngine
         let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
         await pass.services.whenListing { name in pass.allowSaving(name == two && !lasts) }
         if lasts {
-            await #expect(throws: (any Error).self) { try await pass.coordinator().check() }
+            await #expect(throws: DDNSError.storage) { try await pass.coordinator().check() }
         } else {
             let status = try await pass.coordinator().check().status
             #expect(status.outcomes.map(\.result) == [.updated, .updated])
@@ -352,7 +367,7 @@ import KiteEngine
         await pass.services.whenListing { _ in
             started.yield()
             // Cloudflare doesn't answer until the pass is cancelled.
-            try await Task.sleep(for: .seconds(600))
+            try await Task.sleep(for: heldAnswer)
         }
         let coordinator = pass.coordinator()
         let check = Task { try await coordinator.check() }
@@ -374,7 +389,7 @@ import KiteEngine
         await pass.services.whenListing { name in
             guard name == two else { return }
             started.yield()
-            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+            do { try await Task.sleep(for: heldAnswer) } catch { throw URLError(.cancelled) }
         }
         let coordinator = pass.coordinator()
         let check = Task { try await coordinator.check() }
@@ -384,6 +399,21 @@ import KiteEngine
         let status = try pass.store.status()
         #expect(status.summary == .stopped(.cancelled))
         #expect(status.outcomes.map(\.result) == [.updated, .notCompleted(.cancelled)])
+    }
+
+    /// The saved network choice reaches the network's own check, before a pass and
+    /// each time during it. Without it, a pass would write DNS from any network.
+    @Test func passFollowsTheSavedNetworkPolicy() async throws {
+        let pass = try await PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.networkPolicy = .designated(NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff"))
+        configuration.records[1].type = .AAAA
+        try await pass.save(configuration)
+        _ = try await pass.coordinator().check()
+        let expected = TestNetwork.Question(policy: configuration.networkPolicy, types: [.A, .AAAA])
+        #expect(await pass.network.starts == [expected])
+        let during = await pass.network.validations
+        #expect(!during.isEmpty && during.allSatisfy { $0 == expected })
     }
 
     @Test func ineligibleNetworkMakesNoRequests() async throws {
@@ -498,7 +528,7 @@ import KiteEngine
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
         await pass.services.whenListing { _ in
             started.yield()
-            try await Task.sleep(for: .seconds(600))
+            try await Task.sleep(for: heldAnswer)
         }
         let manual = Task { await scheduler.checkNow() }
         for await _ in listing { break }
@@ -576,6 +606,23 @@ import KiteEngine
         #expect(await pass.services.listedNames == [one, two])
     }
 
+    /// Cancelling a token test ends it as cancelled, though the transport reports
+    /// a failed connection. Nothing is saved.
+    @Test func cancelledTokenTestIsNotAFailedConnection() async throws {
+        let pass = try await PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            do { try await Task.sleep(for: heldAnswer) } catch { throw URLError(.cancelled) }
+        }
+        let coordinator = pass.coordinator()
+        let test = Task { try await coordinator.testToken() }
+        for await _ in listing { break }
+        test.cancel()
+        await #expect(throws: CancellationError.self) { try await test.value }
+        #expect(try pass.store.status().summary == .gettingStarted)
+    }
+
     /// With no records, nothing tests the token, and the result says so.
     @Test func tokenTestWithNoRecordsReadsNone() async throws {
         let pass = try await PassHarness(saving: false); defer { pass.remove() }
@@ -583,17 +630,19 @@ import KiteEngine
         #expect(await pass.services.requests.isEmpty)
     }
 
-    enum Hold: CaseIterable, Sendable { case credentialBlock, cooldown }
+    enum Hold: CaseIterable, Sendable { case nothing, credentialBlock, cooldown }
 
     /// Codex-F3 on fahlman/Kite#19: a manual check that comes while a scheduled
     /// pass waits to learn whether it owns the checks joins that pass. When the
     /// pass skips what a manual check may not skip, a credential block, the
-    /// manual check still runs, once. A server cooldown holds both.
+    /// manual check still runs, once. A server cooldown holds both. When nothing
+    /// holds the pass back, it answers both, and no second one runs.
     @Test(arguments: Hold.allCases)
-    func manualCheckThatJoinsASkippedPassStillRuns(_ hold: Hold) async throws {
+    func manualCheckThatJoinsAPassGetsARealAnswer(_ hold: Hold) async throws {
         let pass = try await PassHarness(); defer { pass.remove() }
         var held = UpdateStatus()
         switch hold {
+        case .nothing: break
         case .credentialBlock: held.blockedRevision = pass.configuration.revision
         case .cooldown: held.cooldownUntil = pass.now.addingTimeInterval(3_600)
         }
@@ -607,9 +656,10 @@ import KiteEngine
         await gate.open()
         let first = try await scheduled.value.ending, second = try await manual.value.ending
         switch hold {
-        case .credentialBlock:
-            #expect(first == .skipped(.credentialBlock) && second == .completed)
-            // One manual attempt: one discovery, and each record listed once.
+        case .nothing, .credentialBlock:
+            let scheduledEnding: PassResult.Ending = hold == .nothing ? .completed : .skipped(.credentialBlock)
+            #expect(first == scheduledEnding && second == .completed)
+            // One pass ran: one discovery, and each record listed once.
             #expect(await pass.services.discoveries == 1)
             #expect(await pass.services.listedNames == [one, two])
         case .cooldown:
@@ -1004,6 +1054,9 @@ import KiteEngine
 
 private let one = "one.example.com"
 private let two = "two.example.com"
+/// How long a server that waits for its request to be cancelled holds its answer.
+/// If nothing cancels it, the test goes on after this and fails; it doesn't hang.
+private let heldAnswer = Duration.seconds(30)
 private func cloudflareID(_ name: String) -> String { String(repeating: name == one ? "b" : "c", count: 32) }
 
 /// `Status.plist` as version 1 development builds wrote it (fahlman/Kite#2 at
@@ -1134,16 +1187,21 @@ private actor FakeServices: HTTPTransport {
 
 /// Eligible until paused, and unchanged until changed.
 private actor TestNetwork: NetworkEligibility {
+    struct Question: Equatable, Sendable { var policy: NetworkPolicy; var types: Set<RecordType> }
+    /// What passes asked at their start, and during them.
+    private(set) var starts: [Question] = [], validations: [Question] = []
     private let generation = UUID()
     private var paused = false
     private var changed = false
     func pause() { paused = true }
     func change() { changed = true }
     func context(policy: NetworkPolicy, types: Set<RecordType>) throws -> UUID {
+        starts.append(Question(policy: policy, types: types))
         if paused { throw DDNSError.paused(.offline) }
         return generation
     }
     func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) throws {
+        validations.append(Question(policy: policy, types: types))
         if changed || expected != generation { throw DDNSError.networkChanged }
         if paused { throw DDNSError.paused(.offline) }
     }
@@ -1199,19 +1257,18 @@ private actor Ownership {
 private actor OwnershipGate {
     private var isOpen = false
     private var held: [CheckedContinuation<Void, Never>] = []
-    private var waitingForQuestion: [CheckedContinuation<Void, Never>] = []
+    private let (questions, question) = AsyncStream.makeStream(of: Void.self)
     func answer() async -> Bool {
         if !isOpen {
-            for waiter in waitingForQuestion { waiter.resume() }
-            waitingForQuestion = []
+            question.yield()
             await withCheckedContinuation { held.append($0) }
         }
         return true
     }
-    /// Returns once a question waits at the closed gate.
+    /// Returns once a question waits at the closed gate, or if the test runs out
+    /// of time first.
     func asked() async {
-        guard held.isEmpty else { return }
-        await withCheckedContinuation { waitingForQuestion.append($0) }
+        for await _ in questions { break }
     }
     func open() {
         isOpen = true

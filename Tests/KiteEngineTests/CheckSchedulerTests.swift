@@ -339,6 +339,18 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
     }
 
+    /// While the helper is enabled, the app looks again soon, whatever its own
+    /// check left. Without the helper, it waits for the due date.
+    @Test(arguments: [true, false]) func appChecksBackWhileTheHelperIsEnabled(enabled: Bool) {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000), configuration = Configuration()
+        var status = UpdateStatus()
+        status.lastCheck = now; status.nextDue = now.addingTimeInterval(300)
+        status.configurationRevision = configuration.revision
+        let outcome = CheckScheduler.Outcome.checked(PassResult(.completed, status: status, configuration: configuration))
+        #expect(CheckScheduler.appDelay(after: outcome, helperEnabled: enabled, now: now)
+                == (enabled ? CheckScheduler.handbackWindow : 300))
+    }
+
     /// No single wait is longer than the longest update interval.
     @Test func plannedWaitIsCapped() async {
         let harness = SchedulerHarness(), scheduler = harness.makeScheduler()

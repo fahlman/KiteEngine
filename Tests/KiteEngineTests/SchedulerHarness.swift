@@ -9,7 +9,8 @@ import KiteEngine
 @MainActor
 final class SchedulerHarness {
     /// `wokeAfterCancel`: a wait that had ended returned in a task cancelled since.
-    enum Event: Equatable { case waiting(TimeInterval), checking(manual: Bool, fresh: Bool), cancellingPass, wokeAfterCancel }
+    /// `outOfTime`: the test was cancelled, as by its time limit, before any step came.
+    enum Event: Equatable { case waiting(TimeInterval), checking(manual: Bool, fresh: Bool), cancellingPass, wokeAfterCancel, outOfTime }
     /// The host's waits: after a check, and after one that threw.
     static let ordinaryDelay: TimeInterval = 300, failureDelay: TimeInterval = 45
     /// A pass's status after its cancellation.
@@ -77,10 +78,18 @@ final class SchedulerHarness {
             now: { self.now })
     }
 
-    /// The next recorded step, waiting for it if needed.
+    /// The next recorded step, waiting for it if needed. A step that never comes
+    /// fails the test when its time runs out, rather than hanging it.
     func next() async -> Event {
         if !events.isEmpty { return events.removeFirst() }
-        return await withCheckedContinuation { listener = $0 }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { listener = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                self.listener?.resume(returning: .outOfTime)
+                self.listener = nil
+            }
+        }
     }
     /// A network change, up to the fresh check it brings: it stops the running
     /// pass, and the check starts a second later.

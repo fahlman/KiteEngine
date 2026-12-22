@@ -4,13 +4,27 @@ import KiteEngine
 
 /// When `NetworkObserver` lets a pass run, apart from what the Mac's own
 /// connection decides.
-@Suite struct NetworkObserverTests {
+@Suite(.timeLimit(.minutes(1))) struct NetworkObserverTests {
     /// A check before the first network path arrives, such as one after a save
     /// at launch, finds no connection.
     @Test func pausesUntilTheFirstPathArrives() async {
         let observer = NetworkObserver()
         await #expect(throws: DDNSError.paused(.offline)) {
             try await observer.context(policy: .followCurrent, types: [.A])
+        }
+    }
+
+    /// A designated network that isn't the current one holds checks back. Without a
+    /// connection, this Mac is offline instead, and the test shows only that.
+    @Test func anotherNetworkThanTheDesignatedOneIsRefused() async {
+        let observer = NetworkObserver()
+        let (changes, change) = AsyncStream.makeStream(of: Void.self)
+        var heard = changes.makeAsyncIterator()
+        await observer.start { change.yield() }
+        await heard.next()
+        let elsewhere = NetworkBinding(kind: .ethernet, interface: "none0", routerHardwareAddress: "02:00:00:00:00:00")
+        await #expect(throws: DDNSError.self) {
+            try await observer.context(policy: .designated(elsewhere), types: [.A])
         }
     }
 

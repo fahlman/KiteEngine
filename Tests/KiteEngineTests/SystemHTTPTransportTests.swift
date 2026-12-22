@@ -4,7 +4,7 @@ import Testing
 import KiteEngine
 
 /// `SystemHTTPTransport` over a real connection, to a server on this Mac.
-@Suite struct SystemHTTPTransportTests {
+@Suite(.timeLimit(.minutes(1))) struct SystemHTTPTransportTests {
     /// ipify's answer is limited to 1,024 bytes, and an error page from it or
     /// from a server in front of it is often longer. The status decides whether
     /// the engine retries, and `Retry-After` how long it waits.
@@ -17,8 +17,9 @@ import KiteEngine
         #expect(response.data.count == 1_024)
     }
 
-    @Test func answerOverTheLimitIsRefused() async throws {
-        let server = try await LoopbackServer(status: 200, body: 1_025)
+    /// Whether the server says how long its answer is or not.
+    @Test(arguments: [true, false]) func answerOverTheLimitIsRefused(saysLength: Bool) async throws {
+        let server = try await LoopbackServer(status: 200, body: 1_025, saysLength: saysLength)
         defer { server.stop() }
         await #expect(throws: DDNSError.invalidResponse) {
             try await SystemHTTPTransport().send(URLRequest(url: server.url), limit: 1_024)
@@ -43,11 +44,14 @@ private final class LoopbackServer: Sendable {
     let url: URL
     private let listener: NWListener
 
-    init(status: Int, headers: [String: String] = [:], body: Int) async throws {
+    /// - Parameter saysLength: whether the answer has a `Content-Length`. Without
+    ///   one, it ends when the connection closes.
+    init(status: Int, headers: [String: String] = [:], body: Int, saysLength: Bool = true) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
-        var head = "HTTP/1.1 \(status) Fixture\r\nContent-Length: \(body)\r\nConnection: close\r\n"
+        var head = "HTTP/1.1 \(status) Fixture\r\nConnection: close\r\n"
+        if saysLength { head += "Content-Length: \(body)\r\n" }
         for (name, value) in headers { head += "\(name): \(value)\r\n" }
         let answer = Data((head + "\r\n").utf8) + Data(repeating: UInt8(ascii: "x"), count: body)
         listener.newConnectionHandler = { connection in
