@@ -2,8 +2,8 @@ import Foundation
 import Darwin
 
 /// Keeps settings and status as binary property lists in a folder the host
-/// chooses. Anyone can read them at any time. Only the holder of the run lock can
-/// save, through the `LockedStore` that `withLock` gives it.
+/// chooses. Reading needs no lock. Only the holder of the run lock can save,
+/// through the `LockedStore` that `withLock` gives it.
 public struct SharedStore: Sendable {
     public let directory: URL
     public init(directory: URL) throws {
@@ -67,7 +67,9 @@ public struct SharedStore: Sendable {
     ///     that was just cancelled and is about to end.
     ///   - body: what to do with the lock held. Its argument is the only way to
     ///     save. Don't keep that argument: the lock is held for as long as it exists.
-    /// - Throws: `DDNSError.busy` if the lock is still taken, or what `body` throws.
+    /// - Throws: `DDNSError.busy` if the lock is still taken, `.storage` if its file
+    ///   can't be opened, `CancellationError` if cancelled while waiting for it, or
+    ///   what `body` throws.
     @discardableResult
     public func withLock<Value: Sendable>(waiting limit: Duration = .zero, isolation: isolated (any Actor)? = #isolation,
                                 _ body: (LockedStore) async throws -> Value) async throws -> Value {

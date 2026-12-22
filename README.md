@@ -12,12 +12,12 @@ interface, without Kite's menu bar design.
 - Finds each configured record in its Cloudflare zone and changes only its
   address, and only when the address has changed. It never creates or deletes
   records. A dry run reports what would change without changing anything.
-- Runs one update pass at a time, even across processes, and stops a pass before
-  it changes anything if the network changes.
+- Runs one update pass at a time, even across processes. If the network changes,
+  the running pass stops before its next change.
 - Plans when checks run, and keeps retrying after a network change until a check
   on the new network completes.
-- Waits out Cloudflare's rate limits, and can limit updates to one designated
-  network.
+- Waits out rate limits from Cloudflare and ipify, and can limit updates to one
+  designated network.
 - Keeps settings and status as property lists in a folder your app chooses.
 
 Your app supplies the interface, the folder, and a zone-scoped Cloudflare API
@@ -156,7 +156,12 @@ The example keeps the engine's rules for your app:
   `Task.checkCancellation()` before you show it: a newer request cancels the
   check, and its answer is then out of date.
 - **Show results from `onResult`.** When a newer request replaces a check, what
-  that check learned is out of date, so the scheduler doesn't pass it on.
+  that check learned is out of date, so the scheduler doesn't pass it on. A check
+  that throws, such as one that can't read the settings, has no result, so your
+  app goes on showing the last status. To show that problem, use the initializer
+  that takes a `check` closure. Catch the error there, call
+  `Task.checkCancellation()` before you show it, and throw it again so the
+  scheduler plans a retry.
 - **Capture weakly, and keep your object.** The observer keeps your callback, and
   the scheduler keeps its closures, so capture your own object weakly in them. A
   network callback that strongly holds the observer, the coordinator (which
@@ -169,13 +174,14 @@ The example keeps the engine's rules for your app:
   so a due date that check left doesn't hold it back.
 - **Edit settings inside `withLock`.** Only what it hands your closure can save,
   so no pass runs between reading the settings and saving them, in this process
-  or another. Stop the scheduler first, and plan the next check once `withLock`
-  has returned. It throws `DDNSError.busy` while another process checks; pass
-  `waiting:` to keep trying for a while. Each save gives the settings a new
-  `revision`, so a block or due date saved for the old ones doesn't hold them
-  back. `save(_:)` changes nothing and throws if the saved settings or status
-  can't be read, as when a newer version wrote them, so your defaults never
-  replace them.
+  or another. First stop the scheduler, then stop the running pass with the
+  coordinator's `cancel()`, because `stop()` lets it go on. Plan the next check
+  once `withLock` has returned. It throws `DDNSError.busy` while a pass runs, here
+  or in another process; pass `waiting:` to keep trying for a while. Each save
+  gives the settings a new `revision`, so a block or due date saved for the old
+  ones doesn't hold them back. `save(_:)` changes nothing and throws if the saved
+  settings or status can't be read, as when a newer version wrote them, so your
+  defaults never replace them.
 - **Wait until the next check is due.** Your `delay` closure returns the wait
   before an ordinary check. `CheckScheduler.helperDelay(after:)` takes it from
   the check itself: the status it returned, judged by the settings it read under
@@ -189,10 +195,18 @@ The example keeps the engine's rules for your app:
   an edit or a manual check, as they do when Cloudflare rejects the token. It
   throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
   be read, such as while it's locked, and the next due check tries again.
+- **Limit updates to one network with `networkPolicy`.** While the Mac is on that
+  network, save `.designated(try await network.currentBinding())`. Call it only
+  after your network callback has run once: before that, it throws even on a good
+  network. The engine knows the network by its interface and its router's hardware
+  address, so it needs an IPv4 router. On any other network, checks change
+  nothing and the status says why, such as
+  `.stopped(.paused(.awayFromDesignatedNetwork))`.
 - **Test the token with `testToken()`.** The coordinator reads each saved record
   and changes nothing. It holds the run lock and keeps to the server's limits, as
-  a check does, so stop the scheduler first, as for a save. It returns how many
-  records it read: with none saved, 0 says nothing about the token.
+  a check does. So stop the scheduler and the running pass first, and plan the
+  next check afterward, as for a save. It returns how many records it read: with
+  none saved, 0 says nothing about the token.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until

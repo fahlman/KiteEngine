@@ -12,6 +12,8 @@ public struct RecordOutcome: Codable, Identifiable, Sendable, Equatable {
     public enum Kind: Sendable { case unchanged, updated, preview, failed }
     public var id: UUID
     public var result: Result
+    /// The Mac's address, which the record now has, or would get in a dry run.
+    /// It's nil if the record failed.
     public var address: String?
     public init(id: UUID, result: Result, address: String? = nil) {
         self.id = id; self.result = result; self.address = address
@@ -36,14 +38,25 @@ public struct UpdateStatus: Codable, Sendable {
     /// English sentences; version 2 saves typed reasons.
     public static let currentSchema = 2
     public var schemaVersion = UpdateStatus.currentSchema
+    /// The settings the pass checked. After a save, they aren't the saved ones
+    /// until the next pass ends.
     public var configurationRevision: UUID?
     /// Names the pass this status describes. It changes only when a pass ends.
     public var runID: UUID?
+    /// When the last pass started, however it ended.
     public var lastCheck: Date?
+    /// When a pass last checked records and none failed.
     public var lastSuccessfulCheck: Date?
+    /// When the engine last changed a record.
     public var lastUpdate: Date?
+    /// When the next check is due. This, `cooldownUntil` and `blockedRevision` each
+    /// count only sometimes, so ask `hold` or `scheduledDelay` what holds a check
+    /// back rather than reading them.
     public var nextDue: Date?
+    /// When the server's limit ends. It counts only sometimes; see `nextDue`.
     public var cooldownUntil: Date?
+    /// The settings that a credential problem blocks. It counts only sometimes; see
+    /// `nextDue`.
     public var blockedRevision: UUID?
     public var summary = Summary.gettingStarted
     public var outcomes: [RecordOutcome] = []
