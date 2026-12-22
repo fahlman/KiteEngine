@@ -418,7 +418,7 @@ import Testing
         var configuration = Configuration(); configuration.records = [record()]
         try store.save(configuration)
         var dependencies = UpdateCoordinator.Dependencies(token: { "fixture" }, transport: { SilentTransport() })
-        dependencies.timeLimit = .milliseconds(200)
+        dependencies.timeLimit = .milliseconds(500)
         let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
         let result = try await coordinator.check()
         #expect(result.kind == .interrupted)
