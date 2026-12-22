@@ -283,12 +283,16 @@ extension PassContext {
         let payload = try #require(object as? [String: String])
         #expect(payload == ["content": "1.1.1.1"])
     }
-    @Test func multipleMatchesAcrossPagesNeverWrite() async throws {
-        let http = FixtureTransport([.success(list(content: "8.8.8.8", page: 1, pages: 2, total: 2)), .success(list(content: "8.8.8.8", page: 2, pages: 2, total: 2))])
+    /// Two matches, on two pages or on one. The first answer settles it.
+    @Test(arguments: [
+        list(content: "8.8.8.8", page: 1, pages: 2, total: 2),
+        HTTPResponse(data: Data("{\"success\":true,\"result\":[\(wireRecord("8.8.8.8")),\(wireRecord("1.1.1.1"))],\"result_info\":{\"page\":1,\"total_pages\":1,\"count\":2,\"total_count\":2}}".utf8))])
+    func multipleMatchesNeverWrite(answer: HTTPResponse) async throws {
+        let http = FixtureTransport([.success(answer)])
         await #expect(throws: DDNSError.tooManyRecords) {
             try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
         }
-        #expect(await http.requests.allSatisfy { $0.httpMethod == "GET" })
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
     }
     /// One record is written only if the reply shows that it's the only match.
     /// These replies hold one record, but their page details don't agree with

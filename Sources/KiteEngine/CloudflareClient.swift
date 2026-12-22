@@ -22,38 +22,25 @@ struct CloudflareClient: Sendable {
     private struct PageInfo: Decodable { var page: Int; var total_pages: Int; var count: Int; var total_count: Int }
     private struct ContentPatch: Encodable { var content: String }
 
+    /// The one record that `config` names. This decides which record gets
+    /// written, so it takes only an answer that shows that record and says there
+    /// are no others. A second page could only hold more of them, so none is read.
     func uniqueRecord(_ config: RecordConfiguration, context: PassContext) async throws -> CloudflareRecord {
-        var match: CloudflareRecord?
-        var page = 1
-        var expectedPages: Int?
-        var expectedTotal: Int?
-        var seen = 0
-        repeat {
-            let envelope: Envelope<[CloudflareRecord]> = try await request(
-                path: "zones/\(config.zoneID)/dns_records", query: [
-                    URLQueryItem(name: "name", value: config.name), URLQueryItem(name: "type", value: config.type.rawValue),
-                    URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "per_page", value: "100")], context: context)
-            let records = envelope.result
-            guard let info = envelope.result_info,
-                  info.page == page, (0...100).contains(info.total_pages), info.count == records.count,
-                  info.total_count >= 0, expectedPages == nil || expectedPages == info.total_pages,
-                  expectedTotal == nil || expectedTotal == info.total_count else { throw DDNSError.invalidResponse }
-            if info.total_count == 0 {
-                guard page == 1, records.isEmpty, info.total_pages <= 1 else { throw DDNSError.invalidResponse }
-                throw DDNSError.recordMissing
-            }
-            guard info.total_pages > 0 else { throw DDNSError.invalidResponse }
-            expectedPages = info.total_pages; expectedTotal = info.total_count
-            for record in records {
-                try validateIdentity(record, config: config)
-                guard match == nil else { throw DDNSError.tooManyRecords }
-                match = record; seen += 1
-            }
-            page += 1
-        } while page <= (expectedPages ?? 0)
-        guard seen == expectedTotal else { throw DDNSError.invalidResponse }
-        guard let match else { throw DDNSError.recordMissing }
-        return match
+        let envelope: Envelope<[CloudflareRecord]> = try await request(
+            path: "zones/\(config.zoneID)/dns_records", query: [
+                URLQueryItem(name: "name", value: config.name), URLQueryItem(name: "type", value: config.type.rawValue),
+                URLQueryItem(name: "page", value: "1"), URLQueryItem(name: "per_page", value: "100")], context: context)
+        let records = envelope.result
+        guard let info = envelope.result_info, info.page == 1, info.count == records.count else {
+            throw DDNSError.invalidResponse
+        }
+        if records.count > 1 || info.total_pages > 1 { throw DDNSError.tooManyRecords }
+        if records.isEmpty, info.total_count == 0 { throw DDNSError.recordMissing }
+        guard let record = records.first, info.total_pages == 1, info.total_count == 1 else {
+            throw DDNSError.invalidResponse
+        }
+        try validateIdentity(record, config: config)
+        return record
     }
 
     /// Reads a record as an update does, without changing it. That tests the token
