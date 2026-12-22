@@ -26,7 +26,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        harness.finishCheck(checked(.completed))
         #expect(await harness.next() == .waiting(SchedulerHarness.ordinaryDelay))
         #expect(!scheduler.changePending)
     }
@@ -62,13 +62,13 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         switch unfinished {
         case .thrown: harness.failCheck(DDNSError.timeout)
-        case .interrupted: harness.finishCheck(.checked(.interrupted(SchedulerHarness.cancelled)))
+        case .interrupted: harness.finishCheck(checked(.interrupted, SchedulerHarness.cancelled))
         }
         #expect(await harness.next() == .waiting(CheckScheduler.pendingRetry))
         #expect(scheduler.changePending)
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        harness.finishCheck(checked(.completed))
         #expect(await harness.next() == .waiting(SchedulerHarness.ordinaryDelay))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: false))
@@ -90,7 +90,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(reason == .delegated ? .delegated : .checked(.skipped(UpdateStatus(), because: .credentialBlock)))
+        harness.finishCheck(reason == .delegated ? .delegated : checked(.skipped(.credentialBlock)))
         #expect(await harness.next() == .waiting(SchedulerHarness.ordinaryDelay))
         #expect(scheduler.changePending)
         harness.fire()
@@ -154,7 +154,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: true, fresh: true))
         // Had the replaced check's result settled the change or planned a
         // check, the retry below would come later, or be an ordinary check.
-        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        harness.finishCheck(checked(.completed))
         // The manual check fails, so the change stays pending.
         harness.failCheck(DDNSError.busy)
         await manual.value
@@ -178,7 +178,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        harness.finishCheck(checked(.completed))
         // Had the check still planned its own next one, that wait would come here.
         #expect(await harness.next() == .waiting(7))
         #expect(harness.shown == [.completed])
@@ -195,7 +195,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.coolingDown(UpdateStatus(), until: harness.now.addingTimeInterval(600))))
+        harness.finishCheck(checked(.coolingDown(until: harness.now.addingTimeInterval(600))))
         #expect(await harness.next() == .waiting(600))
         #expect(scheduler.changePending)
         harness.fire()
@@ -227,13 +227,13 @@ struct CheckSchedulerTests {
             #expect(await harness.next() == .checking(manual: false, fresh: true))
             let started = harness.now
             harness.advance(by: 2)
-            harness.finishCheck(.checked(.rateLimited(UpdateStatus(), until: started.addingTimeInterval(limit.seconds))))
+            harness.finishCheck(checked(.rateLimited(until: started.addingTimeInterval(limit.seconds))))
             #expect(await harness.next() == .waiting(limit.wait))
             #expect(scheduler.changePending)
         }
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        harness.finishCheck(checked(.completed))
         #expect(await harness.next() == .waiting(SchedulerHarness.ordinaryDelay))
         #expect(!scheduler.changePending)
         await scheduler.networkChanged()
@@ -241,7 +241,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.rateLimited(UpdateStatus(), until: harness.now.addingTimeInterval(1))))
+        harness.finishCheck(checked(.rateLimited(until: harness.now.addingTimeInterval(1))))
         #expect(await harness.next() == .waiting(5))
     }
 
@@ -263,7 +263,7 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         // The check reads a limit saved before the change, which ends in a minute.
         let end = harness.now.addingTimeInterval(60)
-        harness.finishCheck(.checked(.coolingDown(UpdateStatus(), until: end)))
+        harness.finishCheck(checked(.coolingDown(until: end)))
         #expect(await harness.next() == .waiting(60))
         // A path change, then a save that fails at once and plans its check.
         func pathChangeAndSave(after first: TimeInterval, then second: TimeInterval, holdUntil retry: Date) async {
@@ -281,12 +281,12 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         // The server limits this pass for 20 seconds. Reading the saved limit
         // didn't count, so this first limit gets no back-off.
-        harness.finishCheck(.checked(.rateLimited(UpdateStatus(), until: harness.now.addingTimeInterval(20))))
+        harness.finishCheck(checked(.rateLimited(until: harness.now.addingTimeInterval(20))))
         #expect(await harness.next() == .waiting(20))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         // Another 20-second limit, the second: Kite waits 30 seconds.
-        harness.finishCheck(.checked(.rateLimited(UpdateStatus(), until: harness.now.addingTimeInterval(20))))
+        harness.finishCheck(checked(.rateLimited(until: harness.now.addingTimeInterval(20))))
         #expect(await harness.next() == .waiting(CheckScheduler.pendingRetry))
         let retry = harness.now.addingTimeInterval(CheckScheduler.pendingRetry)
         await pathChangeAndSave(after: 21, then: 4, holdUntil: retry)
@@ -294,11 +294,11 @@ struct CheckSchedulerTests {
         #expect(harness.now == retry)
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         // The other process saved a newer 10-second limit, which this check reads.
-        harness.finishCheck(.checked(.coolingDown(UpdateStatus(), until: harness.now.addingTimeInterval(10))))
+        harness.finishCheck(checked(.coolingDown(until: harness.now.addingTimeInterval(10))))
         #expect(await harness.next() == .waiting(10))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.rateLimited(UpdateStatus(), until: harness.now)))
+        harness.finishCheck(checked(.rateLimited(until: harness.now)))
         #expect(await harness.next() == .waiting(2 * CheckScheduler.pendingRetry))
         #expect(scheduler.changePending)
     }
@@ -319,12 +319,12 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .waiting(1))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
-        harness.finishCheck(.checked(.coolingDown(UpdateStatus(), until: harness.now.addingTimeInterval(600))))
+        harness.finishCheck(checked(.coolingDown(until: harness.now.addingTimeInterval(600))))
         #expect(await harness.next() == .waiting(600))
         // A manual check finds that the helper has the checks now.
         let manual = Task { await scheduler.checkNow() }
         #expect(await harness.next() == .checking(manual: true, fresh: true))
-        harness.finishCheck(found == .delegated ? .delegated : .checked(.skipped(UpdateStatus(), because: .notOwner)))
+        harness.finishCheck(found == .delegated ? .delegated : checked(.skipped(.notOwner)))
         await manual.value
         #expect(await harness.next() == .waiting(SchedulerHarness.ordinaryDelay))
         await scheduler.networkChanged()
@@ -417,7 +417,7 @@ final class SchedulerHarness {
     /// test moves it.
     private(set) var now: Date
     /// The results the scheduler gave its host to show, in order.
-    private(set) var shown: [PassResult.Kind] = []
+    private(set) var shown: [PassResult.Ending] = []
     /// What the host does each time it shows one.
     var whenShown: (@MainActor () -> Void)?
     private let holdsCancellations: Bool
@@ -513,7 +513,7 @@ final class SchedulerHarness {
     }
 
     private func show(_ result: PassResult) {
-        shown.append(result.kind)
+        shown.append(result.ending)
         whenShown?()
     }
     private func record(_ event: Event) {
@@ -550,7 +550,7 @@ final class SchedulerHarness {
     /// `UpdateCoordinator.check`, the harness's checks ignore their caller's
     /// cancellation; only a cancelled pass ends them early.
     private func cancelPass() async {
-        for check in checks { check.resume(returning: .success(.checked(.interrupted(Self.cancelled)))) }
+        for check in checks { check.resume(returning: .success(checked(.interrupted, Self.cancelled))) }
         checks = []
         guard holdsCancellations else { return }
         await withCheckedContinuation { cancellations.append($0) }

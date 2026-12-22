@@ -392,15 +392,12 @@ import Testing
             return PassResult(ran: status, configuration: Configuration())
         }
         for reason in [DDNSError.timeout, .networkChanged, .cancelled] {
-            #expect(result(after: .stopped(reason)).kind == .interrupted)
+            #expect(result(after: .stopped(reason)).ending == .interrupted)
         }
         let until = Date(timeIntervalSinceReferenceDate: 1_000_000)
-        guard case .rateLimited(_, let limit, _) = result(after: .stopped(.rateLimited(until))) else {
-            Issue.record("A pass the server limited isn't rate limited."); return
-        }
-        #expect(limit == until)
-        #expect(result(after: .stopped(.authentication)).kind == .completed)
-        #expect(result(after: .allMatch).kind == .completed)
+        #expect(result(after: .stopped(.rateLimited(until))).ending == .rateLimited(until: until))
+        #expect(result(after: .stopped(.authentication)).ending == .completed)
+        #expect(result(after: .allMatch).ending == .completed)
     }
 }
 
@@ -420,7 +417,7 @@ import Testing
         dependencies.timeLimit = .milliseconds(500)
         let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
         let result = try await coordinator.check()
-        #expect(result.kind == .interrupted)
+        #expect(result.ending == .interrupted)
         #expect(result.status.summary == .stopped(.timeout))
         let saved = try store.status()
         #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])

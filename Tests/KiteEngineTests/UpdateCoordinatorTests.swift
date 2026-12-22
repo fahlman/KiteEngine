@@ -61,10 +61,12 @@ import KiteEngine
 
     @Test func cooldownStopsScheduledAndManualChecks() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
-        var status = UpdateStatus(); status.cooldownUntil = pass.now.addingTimeInterval(3_600)
+        let limitEnds = pass.now.addingTimeInterval(3_600)
+        var status = UpdateStatus(); status.cooldownUntil = limitEnds
         try pass.store.save(status)
-        #expect(try await pass.coordinator().check().kind == .coolingDown)
-        #expect(try await pass.coordinator().check(manual: true).kind == .coolingDown)
+        for manual in [false, true] {
+            #expect(try await pass.coordinator().check(manual: manual).ending == .coolingDown(until: limitEnds))
+        }
         #expect(await pass.services.requests.isEmpty)
         #expect(try pass.store.status().lastCheck == nil)
     }
@@ -74,7 +76,7 @@ import KiteEngine
         _ = try await pass.coordinator().check()
         let first = await pass.services.listedNames.count
         #expect(first == 2)
-        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().ending == .skipped(.notDue))
         #expect(await pass.services.listedNames.count == first)
         _ = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
         #expect(await pass.services.listedNames.count == first + 2)
@@ -85,13 +87,14 @@ import KiteEngine
     @Test(arguments: [false, true]) func clockSetBackDoesNotStopChecks(limited: Bool) async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         if limited { await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600")) }
-        #expect(try await pass.coordinator().check().kind == (limited ? .rateLimited : .completed))
+        _ = try await pass.coordinator().check()
+        #expect(try (pass.store.status().cooldownUntil != nil) == limited)
         await pass.services.answer(one, with: nil)
         let corrected = pass.now.addingTimeInterval(-30 * 86_400)
         let result = try await pass.coordinator(at: corrected).check()
-        #expect(result.kind == .completed && result.status.lastCheck == corrected)
+        #expect(result.ending == .completed && result.status.lastCheck == corrected)
         // The new times count as usual.
-        #expect(try await pass.coordinator(at: corrected.addingTimeInterval(299)).check().kind == .skipped)
+        #expect(try await pass.coordinator(at: corrected.addingTimeInterval(299)).check().ending == .skipped(.notDue))
     }
 
     @Test(arguments: [CredentialProblem.missing, .rejected])
@@ -103,7 +106,7 @@ import KiteEngine
         }
         let result = try await pass.coordinator().check()
         // A retry soon can't fix the credentials, so the pass counts as completed.
-        #expect(result.kind == .completed)
+        #expect(result.ending == .completed)
         let blocked = result.status
         let reason: DDNSError = problem == .missing ? .missingToken : .authentication
         #expect(blocked.blockedRevision == pass.configuration.revision)
@@ -113,7 +116,7 @@ import KiteEngine
 
         // Scheduled checks stay blocked, even after the interval has passed.
         let later = pass.now.addingTimeInterval(3_600)
-        #expect(try await pass.coordinator(at: later).check().kind == .skipped)
+        #expect(try await pass.coordinator(at: later).check().ending == .skipped(.credentialBlock))
         #expect(try pass.store.status().lastCheck == pass.now)
         // A manual check tries again.
         _ = try await pass.coordinator(at: later).check(manual: true)
@@ -136,7 +139,7 @@ import KiteEngine
         try pass.store.save(configuration)
         await pass.services.refuseDiscovery(at: "api6.ipify.org", with: HTTPResponse(data: Data(), status: status))
         let refused = try await pass.coordinator().check()
-        #expect(refused.kind == .completed && refused.status.blockedRevision == nil)
+        #expect(refused.ending == .completed && refused.status.blockedRevision == nil)
         #expect(refused.status.outcomes.map(\.result) == [.updated, .failed(.http(status))])
 
         let later = pass.now.addingTimeInterval(301)
@@ -148,7 +151,7 @@ import KiteEngine
         let pass = try PassHarness(); defer { pass.remove() }
         // Background updates are off, so the helper doesn't own them; the app
         // doesn't own them while the helper does.
-        #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).kind == .skipped)
+        #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).ending == .skipped(.notOwner))
         #expect(await pass.services.requests.isEmpty)
         #expect(try pass.store.status().lastCheck == nil)
     }
@@ -160,9 +163,9 @@ import KiteEngine
         let locked = DDNSError.keychain(-25_308) // errSecInteractionNotAllowed
         pass.token = { throw locked }
         let stopped = try await pass.coordinator().check()
-        #expect(stopped.kind == .completed && stopped.status.summary == .stopped(locked))
+        #expect(stopped.ending == .completed && stopped.status.summary == .stopped(locked))
         #expect(await pass.services.requests.isEmpty)
-        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().ending == .skipped(.notDue))
 
         pass.token = { "fixture" }
         let later = pass.now.addingTimeInterval(301)
@@ -173,14 +176,14 @@ import KiteEngine
         let pass = try PassHarness(); defer { pass.remove() }
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
         let result = try await pass.coordinator().check()
-        #expect(result.kind == .rateLimited)
         let status = result.status
         let cooldown = try #require(status.cooldownUntil)
+        #expect(result.ending == .rateLimited(until: cooldown))
         #expect(cooldown > pass.now.addingTimeInterval(500))
         #expect(status.outcomes.map(\.result) == [.failed(.rateLimited(cooldown)), .notCompleted(.rateLimited(cooldown))])
         #expect(await pass.services.listedNames == [one])
         #expect(await pass.services.patches == 0)
-        #expect(try await pass.coordinator().check(manual: true).kind == .coolingDown)
+        #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: cooldown))
         #expect(await pass.services.listedNames == [one])
     }
 
@@ -188,7 +191,7 @@ import KiteEngine
         let pass = try PassHarness(); defer { pass.remove() }
         await pass.services.remove(one)
         let result = try await pass.coordinator().check()
-        #expect(result.kind == .completed)
+        #expect(result.ending == .completed)
         let status = result.status
         #expect(status.outcomes.map(\.result) == [.failed(.recordMissing), .updated])
         #expect(status.summary == .needAttention(failed: 1, of: 2))
@@ -205,7 +208,7 @@ import KiteEngine
         try pass.store.save(configuration)
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 403))
         let result = try await pass.coordinator().check()
-        #expect(result.kind == .completed && result.status.blockedRevision == nil)
+        #expect(result.ending == .completed && result.status.blockedRevision == nil)
         #expect(result.status.outcomes.map(\.result) == [.failed(.authentication), .updated, .failed(.authentication)])
         #expect(result.status.summary == .needAttention(failed: 2, of: 3))
         // The zone that refused isn't asked again in this pass.
@@ -284,7 +287,7 @@ import KiteEngine
 
         // The process exited there: the next one's scheduled check runs at once.
         try store.save(seen)
-        #expect(try await pass.coordinator(at: later).check().kind == .completed)
+        #expect(try await pass.coordinator(at: later).check().ending == .completed)
     }
 
     /// A status that can't be saved doesn't change what happened to a record, or
@@ -308,7 +311,7 @@ import KiteEngine
         let network = pass.network
         await pass.services.whenListing { _ in await network.change() }
         let result = try await pass.coordinator().check()
-        #expect(result.kind == .interrupted)
+        #expect(result.ending == .interrupted)
         let status = result.status
         #expect(status.outcomes.map(\.result) == [.failed(.networkChanged), .notCompleted(.networkChanged)])
         #expect(await pass.services.listedNames == [one])
@@ -361,7 +364,7 @@ import KiteEngine
         await pass.network.pause()
         let result = try await pass.coordinator().check()
         // A retry soon can't make the network eligible; the observer reports when it changes.
-        #expect(result.kind == .completed)
+        #expect(result.ending == .completed)
         let status = result.status
         #expect(await pass.services.requests.isEmpty)
         #expect(status.summary == .stopped(.paused(.offline)))
@@ -453,20 +456,20 @@ import KiteEngine
         #expect(await timers.next() == .waiting(1))
         timers.fire()
         #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
-        #expect(timers.shown == [.skipped])
+        #expect(timers.shown == [.skipped(.notDue)])
 
         await scheduler.networkChanged()
         #expect(await timers.next() == .waiting(1))
         timers.fire()
         // A fresh check that was skipped would leave the change pending.
         #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
-        #expect(timers.shown == [.skipped, .completed])
+        #expect(timers.shown == [.skipped(.notDue), .completed])
         #expect(!scheduler.changePending)
 
         await scheduler.checkNow()
         #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
         // Without this result, the check below would never reach Cloudflare.
-        try #require(timers.shown == [.skipped, .completed, .completed])
+        try #require(timers.shown == [.skipped(.notDue), .completed, .completed])
 
         // Cloudflare doesn't answer the next check until its pass is cancelled.
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
@@ -507,15 +510,16 @@ import KiteEngine
         await gate.asked()
         let manual = await startCheck(on: coordinator, manual: true)
         await gate.open()
-        let first = try await scheduled.value.kind, second = try await manual.value.kind
+        let first = try await scheduled.value.ending, second = try await manual.value.ending
         switch hold {
         case .credentialBlock:
-            #expect(first == .skipped && second == .completed)
+            #expect(first == .skipped(.credentialBlock) && second == .completed)
             // One manual attempt: one discovery, and each record listed once.
             #expect(await pass.services.discoveries == 1)
             #expect(await pass.services.listedNames == [one, two])
         case .cooldown:
-            #expect(first == .coolingDown && second == .coolingDown)
+            let coolingDown = PassResult.Ending.coolingDown(until: pass.now.addingTimeInterval(3_600))
+            #expect(first == coolingDown && second == coolingDown)
             #expect(await pass.services.requests.isEmpty)
         }
     }
@@ -761,7 +765,7 @@ import KiteEngine
         a.revision = UUID(); a.updateIntervalSeconds = 21_600; a.backgroundUpdatesRequested = true
         try pass.store.save(a)
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
-        #expect(try await pass.coordinator().check().kind == .rateLimited)
+        _ = try await pass.coordinator().check()
         await pass.services.answer(one, with: nil)
         let limited = try pass.store.status()
         let limitEnds = try #require(limited.cooldownUntil), aDue = try #require(limited.nextDue)
@@ -1091,22 +1095,6 @@ private actor TestNetwork: NetworkEligibility {
 private actor Recorder<Value: Sendable> {
     private(set) var values: [Value] = []
     func record(_ value: Value) { values.append(value) }
-}
-
-/// Results as a coordinator returns them, for the scheduler's tests. Their
-/// hosts' delays don't read the configuration a check read, so any one does.
-extension PassResult {
-    static func completed(_ status: UpdateStatus) -> Self { .completed(status, configuration: Configuration()) }
-    static func skipped(_ status: UpdateStatus, because reason: Skip) -> Self {
-        .skipped(status, because: reason, configuration: Configuration())
-    }
-    static func coolingDown(_ status: UpdateStatus, until: Date) -> Self {
-        .coolingDown(status, until: until, configuration: Configuration())
-    }
-    static func rateLimited(_ status: UpdateStatus, until: Date) -> Self {
-        .rateLimited(status, until: until, configuration: Configuration())
-    }
-    static func interrupted(_ status: UpdateStatus) -> Self { .interrupted(status, configuration: Configuration()) }
 }
 
 /// Starts a check on the coordinator's own actor. `Task.immediate` runs it

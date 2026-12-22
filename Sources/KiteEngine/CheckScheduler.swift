@@ -17,6 +17,15 @@ public final class CheckScheduler {
         case checked(PassResult)
         /// Another process runs the checks now; this one only refreshed what it shows.
         case delegated
+
+        /// How the check ended for this process. Asking the process that has the
+        /// checks and finding that out from the coordinator come to the same.
+        fileprivate var ending: PassResult.Ending {
+            switch self {
+            case .checked(let result): result.ending
+            case .delegated: .skipped(.notOwner)
+            }
+        }
     }
     /// Runs one check. `fresh` lets a scheduled check run before it's due. The
     /// scheduler cancels the check's task when a newer request replaces it; by
@@ -193,11 +202,11 @@ public final class CheckScheduler {
     /// pass on the new network that completed settles the change; until then,
     /// each check here is fresh.
     private func pendingWait(after outcome: Outcome?, ordinary: TimeInterval) -> TimeInterval {
-        switch outcome {
-        case .checked(.completed)?:
+        switch outcome?.ending {
+        case .completed?:
             pending = nil
             return ordinary
-        case .checked(.rateLimited(_, let until, _))?:
+        case .rateLimited(let until)?:
             // Each pass the server limits counts once. The first retry comes as
             // soon as the server allows. Each limit after that doubles the wait,
             // up to the host's own, so short limits can't make a loop. No retry
@@ -207,7 +216,7 @@ public final class CheckScheduler {
             let retry = max(until, current.addingTimeInterval(backoff))
             pending?.limits = limits; pending?.retry = retry
             return retry.timeIntervalSince(current)
-        case .checked(.coolingDown(_, let until, _))?:
+        case .coolingDown(let until)?:
             // This check read a saved limit and sent nothing, so it isn't a new
             // limit. Checks here wait for it to end, or for the retry an earlier
             // limit set if that's later. A newer limit the other process saved
@@ -215,7 +224,7 @@ public final class CheckScheduler {
             let retry = max(until, pending?.retry ?? until)
             pending?.retry = retry
             return retry.timeIntervalSince(now())
-        case .checked(.skipped(_, because: .notOwner, _))?, .delegated?:
+        case .skipped(.notOwner)?:
             // Another process has the checks, so this one's retry time no longer
             // applies: asking that process for its status, or checking back for
             // the checks' return, waits only as long as the host says. The app
@@ -225,11 +234,11 @@ public final class CheckScheduler {
             // server's saved limit.
             pending?.retry = nil
             return ordinary
-        case .checked(.skipped)?:
+        case .skipped?:
             // No pass ran here: a credential block held this one back, and the
             // host's wait keeps it from being polled.
             return ordinary
-        case .checked(.interrupted)?, nil:
+        case .interrupted?, nil:
             // The pass stopped, or the check failed, before a pass completed on
             // the new network.
             return min(ordinary, Self.pendingRetry)
@@ -257,9 +266,10 @@ extension CheckScheduler {
     /// server cooldowns.
     public static func appDelay(after outcome: Outcome?, helperEnabled: Bool, now: Date = Date()) -> TimeInterval {
         switch outcome {
-        case .delegated?, .checked(.skipped(_, because: .notOwner, _))?: handbackWindow
         case nil: helperEnabled ? handbackWindow : pendingRetry
-        case .checked(let result)?: helperEnabled ? handbackWindow : result.scheduledDelay(now: now)
+        case .delegated?: handbackWindow
+        case .checked(let result)?:
+            helperEnabled || result.ending == .skipped(.notOwner) ? handbackWindow : result.scheduledDelay(now: now)
         }
     }
 
@@ -274,9 +284,7 @@ extension CheckScheduler {
     /// fahlman/Kite#19). Otherwise it waits for the check's due date.
     public static func helperDelay(after outcome: Outcome?, now: Date = Date()) -> TimeInterval {
         guard case .checked(let result)? = outcome else { return pendingRetry }
-        if case .skipped(_, because: .notOwner, let configuration) = result {
-            return Double(configuration.updateIntervalSeconds)
-        }
+        guard result.ending != .skipped(.notOwner) else { return Double(result.configuration.updateIntervalSeconds) }
         return result.scheduledDelay(now: now)
     }
 }

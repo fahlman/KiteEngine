@@ -21,17 +21,8 @@ func single(content: String, name: String = "home.example.com", id: String = Str
     HTTPResponse(data: Data("{\"success\":true,\"result\":\(wireRecord(content, name: name, id: id))}".utf8))
 }
 
-// Shared by the coordinator's tests and `PassResultTests` in `CoreTests.swift`.
-extension PassResult {
-    enum Kind: Equatable { case completed, skipped, coolingDown, rateLimited, interrupted }
-    /// The result without its status, for comparing.
-    var kind: Kind {
-        switch self {
-        case .completed: .completed
-        case .skipped: .skipped
-        case .coolingDown: .coolingDown
-        case .rateLimited: .rateLimited
-        case .interrupted: .interrupted
-        }
-    }
+/// A result as a coordinator returns it, for the scheduler's tests. Their hosts'
+/// delays don't read the configuration a check read, so any one does.
+func checked(_ ending: PassResult.Ending, _ status: UpdateStatus = UpdateStatus()) -> CheckScheduler.Outcome {
+    .checked(PassResult(ending, status: status, configuration: Configuration()))
 }

@@ -17,7 +17,7 @@ public protocol NetworkEligibility: Sendable {
 
 /// What one call to `UpdateCoordinator.check` did. Only a completed pass
 /// settles a network change (fahlman/Kite#18).
-public enum PassResult: Sendable {
+public struct PassResult: Sendable {
     /// Why no pass ran.
     public enum Skip: Sendable {
         /// Another process owns the checks.
@@ -27,56 +27,52 @@ public enum PassResult: Sendable {
         /// The next check isn't due.
         case notDue
     }
-    /// A pass ran on the current network and reached its result, whatever each
-    /// record's outcome. So did one stopped by a credential problem or an
-    /// ineligible network: a retry soon on the same network can't change either,
-    /// and each has its own way back: an edit or a manual check, the next due
-    /// check for a locked Keychain, or the network observer's next change.
-    case completed(UpdateStatus, configuration: Configuration)
-    /// No pass ran, and the saved status is unchanged.
-    case skipped(UpdateStatus, because: Skip, configuration: Configuration)
-    /// The server's saved limit held this check back until `until`. No request
-    /// was sent, so reading the limit again doesn't make it a new one.
-    case coolingDown(UpdateStatus, until: Date, configuration: Configuration)
-    /// The server limited this pass until `until`.
-    case rateLimited(UpdateStatus, until: Date, configuration: Configuration)
-    /// A pass started but didn't finish on the network it started on: the
-    /// network or the checks' owner changed, it was cancelled, or it ran out of
-    /// time.
-    case interrupted(UpdateStatus, configuration: Configuration)
-
-    /// The status the pass left, or the saved one if none ran.
-    public var status: UpdateStatus {
-        switch self {
-        case .completed(let status, _), .skipped(let status, _, _), .coolingDown(let status, _, _),
-             .rateLimited(let status, _, _), .interrupted(let status, _): status
-        }
+    public enum Ending: Equatable, Sendable {
+        /// A pass ran on the current network and reached its result, whatever each
+        /// record's outcome. So did one stopped by a credential problem or an
+        /// ineligible network: a retry soon on the same network can't change either,
+        /// and each has its own way back: an edit or a manual check, the next due
+        /// check for a locked Keychain, or the network observer's next change.
+        case completed
+        /// No pass ran, and the saved status is unchanged.
+        case skipped(Skip)
+        /// The server's saved limit held this check back until `until`. No request
+        /// was sent, so reading the limit again doesn't make it a new one.
+        case coolingDown(until: Date)
+        /// The server limited this pass until `until`.
+        case rateLimited(until: Date)
+        /// A pass started but didn't finish on the network it started on: the
+        /// network or the checks' owner changed, it was cancelled, or it ran out of
+        /// time.
+        case interrupted
     }
 
+    public var ending: Ending
+    /// The status the pass left, or the saved one if none ran.
+    public var status: UpdateStatus
     /// The saved configuration this check read under the lock. The status is
     /// judged against it, and so is the next check's timing, never against a
     /// later read: a host's own copy can be older than the store's
     /// (Codex-F6 on fahlman/Kite#19).
-    public var configuration: Configuration {
-        switch self {
-        case .completed(_, let configuration), .skipped(_, _, let configuration), .coolingDown(_, _, let configuration),
-             .rateLimited(_, _, let configuration), .interrupted(_, let configuration): configuration
+    public var configuration: Configuration
+
+    public init(_ ending: Ending, status: UpdateStatus, configuration: Configuration) {
+        self.ending = ending; self.status = status; self.configuration = configuration
+    }
+    /// How a pass that ran ended.
+    init(ran status: UpdateStatus, configuration: Configuration) {
+        let ending: Ending = switch status.summary {
+        case .stopped(.rateLimited(let until)): .rateLimited(until: until)
+        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): .interrupted
+        default: .completed
         }
+        self.init(ending, status: status, configuration: configuration)
     }
 
     /// The wait before the next scheduled check, as the coordinator would
     /// allow it for the configuration this check read.
     public func scheduledDelay(now: Date = Date()) -> TimeInterval {
         status.scheduledDelay(configuration: configuration, now: now)
-    }
-
-    /// How a pass that ran ended.
-    init(ran status: UpdateStatus, configuration: Configuration) {
-        switch status.summary {
-        case .stopped(.rateLimited(let until)): self = .rateLimited(status, until: until, configuration: configuration)
-        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): self = .interrupted(status, configuration: configuration)
-        default: self = .completed(status, configuration: configuration)
-        }
     }
 }
 
@@ -152,7 +148,7 @@ public actor UpdateCoordinator {
             let result = try await joined.task.value
             // A manual check runs despite a credential block, and a manual or
             // fresh one before the due date (Codex-F3 on fahlman/Kite#19).
-            guard case .skipped = result, !joined.request.covers(request) else { return result }
+            guard case .skipped = result.ending, !joined.request.covers(request) else { return result }
             // The joined pass has ended, though its caller may not have cleared it yet.
             if active?.task == joined.task { active = nil }
             return try await check(manual: manual, freshContext: freshContext)
@@ -173,12 +169,20 @@ public actor UpdateCoordinator {
         defer { withExtendedLifetime(lock) {} }
         let config = try store.configuration()
         var status = try store.status()
-        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner, configuration: config) }
+        guard await ownership(), role != .helper || config.backgroundUpdatesRequested else {
+            return PassResult(.skipped(.notOwner), status: status, configuration: config)
+        }
         let now = dependencies.now()
         status.dropTimesFromLaterClock(now: now)
-        if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until, configuration: config) }
-        if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock, configuration: config) }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue, configuration: config) }
+        if let until = status.cooldownUntil, until > now {
+            return PassResult(.coolingDown(until: until), status: status, configuration: config)
+        }
+        if status.blockedRevision == config.revision, !manual {
+            return PassResult(.skipped(.credentialBlock), status: status, configuration: config)
+        }
+        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now {
+            return PassResult(.skipped(.notDue), status: status, configuration: config)
+        }
         // Until this pass ends, the saved status stays the last one's, plus the
         // writes this one confirms.
         var saved = status
@@ -188,7 +192,8 @@ public actor UpdateCoordinator {
         status.nextDue = now.addingTimeInterval(Double(config.updateIntervalSeconds)); status.blockedRevision = nil
         if records.isEmpty {
             status.summary = .gettingStarted
-            try store.save(status); return .completed(status, configuration: config)
+            try store.save(status)
+            return PassResult(.completed, status: status, configuration: config)
         }
         do {
             let types = Set(records.map(\.type))
