@@ -200,8 +200,8 @@ The package is one module. Each file owns one area:
   service.
 - **Tests:** `UpdateCoordinatorTests.swift`, `CheckSchedulerTests.swift`, and the
   setup they share in `SchedulerHarness.swift` and `Fixtures.swift`, import
-  `KiteEngine` plainly, so the compiler limits them to the public interface. The other tests use `@testable import` because they
-  check internal parts.
+  `KiteEngine` plainly, so the compiler limits them to the public interface.
+  The other tests use `@testable import` because they check internal parts.
 - **Packages:** none.
 
 ## Tools
