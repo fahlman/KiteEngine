@@ -69,7 +69,7 @@ public struct SharedStore: Sendable {
     ///     save. Don't keep that argument: the lock is held for as long as it exists.
     /// - Throws: `DDNSError.busy` if the lock is still taken, or what `body` throws.
     @discardableResult
-    public func withLock<Value>(waiting limit: Duration = .zero, isolation: isolated (any Actor)? = #isolation,
+    public func withLock<Value: Sendable>(waiting limit: Duration = .zero, isolation: isolated (any Actor)? = #isolation,
                                 _ body: (LockedStore) async throws -> Value) async throws -> Value {
         let lock = try await takeLock(by: .now.advanced(by: limit))
         defer { withExtendedLifetime(lock) {} }
