@@ -348,6 +348,58 @@ import KiteEngine
         #expect(await pass.services.patches == 2)
     }
 
+    /// While its status can't be saved, a coordinator still keeps to the server's
+    /// limit and the interval. Each check it holds back reports the problem, and
+    /// the first one that can saves the status.
+    @Test(arguments: [true, false]) func unsavedStatusStillHoldsChecksBack(limited: Bool) async throws {
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        if limited { await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600")) }
+        let coordinator = pass.coordinator()
+        pass.allowSaving(false)
+        await #expect(throws: DDNSError.storage) { try await coordinator.check() }
+        let sent = await pass.services.requests.count
+        #expect(sent > 0)
+        // Even a manual check waits for the server's limit.
+        await #expect(throws: DDNSError.storage) { try await coordinator.check(manual: limited) }
+
+        pass.allowSaving(true)
+        let held = try await coordinator.check(manual: limited)
+        let saved = try pass.store.status()
+        if limited {
+            let limit = try #require(saved.cooldownUntil)
+            #expect(held.ending == .coolingDown(until: limit))
+        } else {
+            #expect(held.ending == .skipped(.notDue) && saved.summary == .allMatch)
+        }
+        #expect(saved.lastCheck == pass.now)
+        #expect(await pass.services.requests.count == sent)
+    }
+
+    /// A limit that a token test couldn't save holds back the next check too.
+    @Test func unsavedTokenTestLimitStillCounts() async throws {
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
+        let coordinator = pass.coordinator()
+        pass.allowSaving(false)
+        await #expect(throws: DDNSError.storage) { try await coordinator.testToken() }
+        await #expect(throws: DDNSError.storage) { try await coordinator.check(manual: true) }
+        #expect(await pass.services.requests.count == 1)
+    }
+
+    /// A status that this process couldn't save doesn't replace a newer one that
+    /// another process saved since.
+    @Test func newerStatusReplacesAnUnsavedOne() async throws {
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        let coordinator = pass.coordinator()
+        pass.allowSaving(false)
+        await #expect(throws: DDNSError.storage) { try await coordinator.check() }
+        pass.allowSaving(true)
+        // The other process has its own coordinator, which knows of no unsaved status.
+        let newer = try await pass.coordinator().check().status
+        #expect(try await coordinator.check().ending == .skipped(.notDue))
+        #expect(try pass.store.status().runID == newer.runID)
+    }
+
     @Test func networkChangeStopsThePassBeforeAnyWrite() async throws {
         let pass = try await PassHarness(); defer { pass.remove() }
         let network = pass.network

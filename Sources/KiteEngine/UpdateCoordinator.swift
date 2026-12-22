@@ -165,6 +165,9 @@ public actor UpdateCoordinator {
     private let ownership: @Sendable () async -> Bool
     /// The running pass, and the request it runs for.
     private var active: (request: Request, task: Task<PassResult, any Error>)?
+    /// The last status, if it couldn't be saved, as when the disk is full, and the
+    /// one the store kept instead.
+    private var unsaved: (status: UpdateStatus, stored: UpdateStatus?)?
     private let logger: Logger
 
     /// - Parameter logger: where pass summaries go. A host passes its own
@@ -192,6 +195,8 @@ public actor UpdateCoordinator {
     ///   holds the run lock, why the settings or the status couldn't be read or
     ///   saved, or `CancellationError` if the caller was cancelled before its own
     ///   pass began. What stops a pass isn't thrown: the result's status says it.
+    ///   If the status can't be saved, its server limit and due date still hold back
+    ///   this coordinator's checks, and each one held back throws that problem again.
     public func check(manual: Bool = false, freshContext: Bool = false) async throws -> PassResult {
         // A caller cancelled before it got here, such as a check its scheduler
         // has replaced, starts nothing, so no pass begins after `cancel` returned.
@@ -240,9 +245,24 @@ public actor UpdateCoordinator {
     public func testToken() async throws -> Int {
         try await store.withLock { try await readEveryRecord(in: $0) }
     }
+    /// The status that says what holds a check back. One that couldn't be saved still
+    /// counts, or its server limit and due date would be forgotten. This tries to
+    /// save it again. If the store's has changed since, another process saved a
+    /// newer one, and that counts instead.
+    private func latestStatus(in locked: LockedStore) throws -> UpdateStatus {
+        let stored = try store.status()
+        guard let kept = unsaved, kept.stored == stored else { unsaved = nil; return stored }
+        try? save(kept.status, in: locked)
+        return kept.status
+    }
+    /// Saves how a pass or a token test ended, or keeps it here if that fails.
+    private func save(_ status: UpdateStatus, in locked: LockedStore) throws {
+        do { try locked.save(status); unsaved = nil }
+        catch { unsaved = (status, try? store.status()); throw error }
+    }
     private func readEveryRecord(in locked: LockedStore) async throws -> Int {
         let config = try store.configuration()
-        var status = try store.status()
+        var status = try latestStatus(in: locked)
         let now = dependencies.now()
         // Like a manual check, only the server's limit holds a test back.
         if case .serverLimit(let until)? = status.hold(configuration: config, manual: true, now: now) {
@@ -256,7 +276,7 @@ public actor UpdateCoordinator {
             let reason = try DDNSError.reason(for: error)
             if case .limitsRequests(let until) = reason.effect {
                 status.limit(until: until, now: now)
-                try locked.save(status)
+                try save(status, in: locked)
             }
             throw reason
         }
@@ -265,12 +285,14 @@ public actor UpdateCoordinator {
     private func perform(in locked: LockedStore, manual: Bool, freshContext: Bool,
                          deadline: ContinuousClock.Instant) async throws -> PassResult {
         let config = try store.configuration()
-        var status = try store.status()
+        var status = try latestStatus(in: locked)
         guard await ownership(), role != .helper || config.backgroundUpdatesRequested else {
             return PassResult(.skipped(.notOwner), status: status, configuration: config)
         }
         let now = dependencies.now()
         if let hold = status.hold(configuration: config, manual: manual, fresh: freshContext, now: now) {
+            // No pass runs, but the host still has to hear that its status can't be saved.
+            guard unsaved == nil else { throw DDNSError.storage }
             let ending: PassResult.Ending = switch hold {
             case .serverLimit(let until): .coolingDown(until: until)
             case .credentialBlock: .skipped(.credentialBlock)
@@ -287,7 +309,7 @@ public actor UpdateCoordinator {
         status.nextDue = now.addingTimeInterval(Double(config.updateIntervalSeconds)); status.blockedRevision = nil
         if records.isEmpty {
             status.summary = .gettingStarted
-            try locked.save(status)
+            try save(status, in: locked)
             return PassResult(.completed, status: status, configuration: config)
         }
         do {
@@ -368,7 +390,7 @@ public actor UpdateCoordinator {
             case .failsRecord, .stopsPass, .interruptsPass: break
             }
         }
-        try locked.save(status)
+        try save(status, in: locked)
         logger.info("Completed check with \(status.outcomes.count) record outcomes.")
         return PassResult(ran: status, configuration: config)
     }

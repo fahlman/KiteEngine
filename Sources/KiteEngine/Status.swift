@@ -28,7 +28,7 @@ public struct RecordOutcome: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
-public struct UpdateStatus: Codable, Sendable {
+public struct UpdateStatus: Codable, Equatable, Sendable {
     public enum Summary: Codable, Sendable, Equatable {
         case gettingStarted, previewComplete, allMatch
         case needAttention(failed: Int, of: Int)
