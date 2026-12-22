@@ -8,8 +8,9 @@ import KiteEngine
 
 let arguments = CommandLine.arguments
 guard arguments.count == 2 else { exit(2) }
-guard let lock = try? SharedStore(directory: URL(filePath: arguments[1])).lock() else { exit(1) }
-withExtendedLifetime(lock) {
-    FileHandle.standardOutput.write(Data("L\n".utf8))
-    _ = FileHandle.standardInput.readData(ofLength: 1)
-}
+do {
+    try await SharedStore(directory: URL(filePath: arguments[1])).withLock { _ in
+        FileHandle.standardOutput.write(Data("L\n".utf8))
+        _ = FileHandle.standardInput.readData(ofLength: 1)
+    }
+} catch { exit(1) }

@@ -13,7 +13,7 @@ import KiteEngine
     /// guard in it, the check runs and replaces the file.
     @Test(arguments: OlderGuard.allCases)
     func olderStatusKeepsItsSchedulingGuards(_ held: OlderGuard) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var older = StatusVersion1(configurationRevision: pass.configuration.revision)
         switch held {
         case .none: break
@@ -37,9 +37,9 @@ import KiteEngine
 
     /// Only records the user turned on are updated. One that's off isn't even read.
     @Test func disabledRecordIsLeftAlone() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration; configuration.records[0].enabled = false
-        try pass.store.save(configuration)
+        try await pass.save(configuration)
         let status = try await pass.coordinator().check().status
         #expect(status.outcomes.map(\.id) == [configuration.records[1].id])
         #expect(status.summary == .allMatch && status.lastSuccessfulCheck == pass.now)
@@ -49,9 +49,9 @@ import KiteEngine
     /// With dry run on, a pass reads the records and says what it would change,
     /// but changes nothing and reports no update.
     @Test func dryRunPassWritesNothing() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration; configuration.dryRun = true
-        try pass.store.save(configuration)
+        try await pass.save(configuration)
         let status = try await pass.coordinator().check().status
         #expect(status.outcomes.map(\.result) == [.preview, .preview])
         #expect(status.summary == .previewComplete && status.lastUpdate == nil)
@@ -60,10 +60,10 @@ import KiteEngine
     }
 
     @Test func cooldownStopsScheduledAndManualChecks() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let limitEnds = pass.now.addingTimeInterval(3_600)
         var status = UpdateStatus(); status.cooldownUntil = limitEnds
-        try pass.store.save(status)
+        try pass.leave(status)
         for manual in [false, true] {
             #expect(try await pass.coordinator().check(manual: manual).ending == .coolingDown(until: limitEnds))
         }
@@ -72,7 +72,7 @@ import KiteEngine
     }
 
     @Test func scheduledChecksWaitForTheInterval() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         _ = try await pass.coordinator().check()
         let first = await pass.services.listedNames.count
         #expect(first == 2)
@@ -85,7 +85,7 @@ import KiteEngine
     /// A Mac whose clock was ahead checks again as soon as the clock is right,
     /// not when it reaches the times saved while it was ahead.
     @Test(arguments: [false, true]) func clockSetBackDoesNotStopChecks(limited: Bool) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         if limited { await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600")) }
         _ = try await pass.coordinator().check()
         #expect(try (pass.store.status().cooldownUntil != nil) == limited)
@@ -99,7 +99,7 @@ import KiteEngine
 
     @Test(arguments: [CredentialProblem.missing, .rejected])
     func credentialProblemWaitsForAManualCheckOrAnEdit(_ problem: CredentialProblem) async throws {
-        var pass = try PassHarness(); defer { pass.remove() }
+        var pass = try await PassHarness(); defer { pass.remove() }
         switch problem {
         case .missing: pass.token = { throw DDNSError.missingToken }
         case .rejected: await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
@@ -123,8 +123,7 @@ import KiteEngine
         #expect(try pass.store.status().lastCheck == later)
         // So does a scheduled check once the settings change.
         let edited = later.addingTimeInterval(60)
-        var configuration = pass.configuration; configuration.revision = UUID()
-        try pass.store.save(configuration)
+        try await pass.save(pass.configuration)
         _ = try await pass.coordinator(at: edited).check()
         #expect(try pass.store.status().lastCheck == edited)
     }
@@ -134,9 +133,9 @@ import KiteEngine
     /// scheduled check runs.
     @Test(arguments: [401, 403])
     func refusedAddressRequestDoesNotBlockTheToken(status: Int) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration; configuration.records[1].type = .AAAA
-        try pass.store.save(configuration)
+        try await pass.save(configuration)
         await pass.services.refuseDiscovery(at: "api6.ipify.org", with: HTTPResponse(data: Data(), status: status))
         let refused = try await pass.coordinator().check()
         #expect(refused.ending == .completed && refused.status.blockedRevision == nil)
@@ -148,7 +147,7 @@ import KiteEngine
 
     @Test(arguments: [ExecutorRole.helper, .app])
     func onlyTheOwnerChecks(role: ExecutorRole) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         // Background updates are off, so the helper doesn't own them; the app
         // doesn't own them while the helper does.
         #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).ending == .skipped(.notOwner))
@@ -159,7 +158,7 @@ import KiteEngine
     /// A Keychain that couldn't be read once doesn't stop scheduled checks for
     /// good: the next one finds it unlocked, with no edit or manual check.
     @Test func lockedKeychainIsTriedAgain() async throws {
-        var pass = try PassHarness(); defer { pass.remove() }
+        var pass = try await PassHarness(); defer { pass.remove() }
         let locked = DDNSError.keychain(-25_308) // errSecInteractionNotAllowed
         pass.token = { throw locked }
         let stopped = try await pass.coordinator().check()
@@ -173,7 +172,7 @@ import KiteEngine
     }
 
     @Test func rateLimitStopsThePassAndStartsACooldown() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
         let result = try await pass.coordinator().check()
         let status = result.status
@@ -188,7 +187,7 @@ import KiteEngine
     }
 
     @Test func aFailedRecordDoesNotStopTheNext() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.remove(one)
         let result = try await pass.coordinator().check()
         #expect(result.ending == .completed)
@@ -201,11 +200,11 @@ import KiteEngine
     /// A token can be limited to some of the user's zones. The records in the
     /// others are still updated, and the next scheduled check runs.
     @Test func refusedZoneDoesNotStopTheOthers() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration
         configuration.records[1].zoneID = String(repeating: "c", count: 32)
         configuration.records.append(record(name: "three.example.com")) // in the first record's zone
-        try pass.store.save(configuration)
+        try await pass.save(configuration)
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 403))
         let result = try await pass.coordinator().check()
         #expect(result.ending == .completed && result.status.blockedRevision == nil)
@@ -220,10 +219,10 @@ import KiteEngine
 
     /// Once every zone has refused the token, only an edit or a manual check can help.
     @Test func tokenRefusedInEveryZoneStopsScheduledChecks() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration
         configuration.records[1].zoneID = String(repeating: "c", count: 32)
-        try pass.store.save(configuration)
+        configuration = try await pass.save(configuration)
         for name in [one, two] { await pass.services.answer(name, with: HTTPResponse(data: Data(), status: 401)) }
         let status = try await pass.coordinator().check().status
         #expect(status.summary == .stopped(.authentication) && status.blockedRevision == configuration.revision)
@@ -235,11 +234,11 @@ import KiteEngine
     /// the token keeps them going: its address may only be missing for now.
     @Test(arguments: [true, false])
     func zoneWithoutAnAddressIsStillAsked(_ refuses: Bool) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration
         configuration.records[1].zoneID = String(repeating: "c", count: 32)
         configuration.records[1].type = .AAAA // the fake address service has no IPv6 address
-        try pass.store.save(configuration)
+        configuration = try await pass.save(configuration)
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
         await pass.services.answer(two, with: refuses ? HTTPResponse(data: Data(), status: 401) : emptyList())
         let status = try await pass.coordinator().check().status
@@ -250,7 +249,7 @@ import KiteEngine
     }
 
     @Test func eachConfirmedWriteIsSavedBeforeTheNextRecord() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let saved = Recorder<[RecordOutcome.Kind]>()
         let store = pass.store
         await pass.services.whenListing { name in
@@ -265,7 +264,7 @@ import KiteEngine
     /// take the running pass for finished, and a host whose process exited
     /// midway isn't told to wait an interval for the records it didn't reach.
     @Test func unfinishedPassIsNotSavedAsAFinishedOne() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.change(one, to: "1.1.1.1"); await pass.services.change(two, to: "1.1.1.1")
         let first = try await pass.coordinator().check().status
         #expect(first.summary == .allMatch && first.lastUpdate == nil)
@@ -286,7 +285,7 @@ import KiteEngine
         #expect(seen.lastUpdate == later)
 
         // The process exited there: the next one's scheduled check runs at once.
-        try store.save(seen)
+        try pass.leave(seen)
         #expect(try await pass.coordinator(at: later).check().ending == .completed)
     }
 
@@ -294,7 +293,7 @@ import KiteEngine
     /// keep the next one from its update. If it still can't be saved when the
     /// pass ends, the check fails.
     @Test(arguments: [false, true]) func failedSaveIsNotARecordsFailure(lasts: Bool) async throws {
-        let pass = try PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
         await pass.services.whenListing { name in pass.allowSaving(name == two && !lasts) }
         if lasts {
             await #expect(throws: (any Error).self) { try await pass.coordinator().check() }
@@ -307,7 +306,7 @@ import KiteEngine
     }
 
     @Test func networkChangeStopsThePassBeforeAnyWrite() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let network = pass.network
         await pass.services.whenListing { _ in await network.change() }
         let result = try await pass.coordinator().check()
@@ -320,7 +319,7 @@ import KiteEngine
     }
 
     @Test func cancellingAPassStopsItBeforeAnyWrite() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
         await pass.services.whenListing { _ in
             started.yield()
@@ -342,7 +341,7 @@ import KiteEngine
     /// `CancellationError`. On the last record, no later step notices the
     /// cancellation, so the pass must tell it from a failed connection.
     @Test func cancellingTheLastRequestInterruptsThePass() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
         await pass.services.whenListing { name in
             guard name == two else { return }
@@ -360,7 +359,7 @@ import KiteEngine
     }
 
     @Test func ineligibleNetworkMakesNoRequests() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.network.pause()
         let result = try await pass.coordinator().check()
         // A retry soon can't make the network eligible; the observer reports when it changes.
@@ -375,7 +374,7 @@ import KiteEngine
     /// A network that stops being eligible during a pass stops it too. That isn't
     /// a failure of each record left.
     @Test func ineligibleNetworkStopsARunningPass() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let network = pass.network
         await pass.services.whenListing { _ in await network.pause() }
         let status = try await pass.coordinator().check().status
@@ -388,7 +387,7 @@ import KiteEngine
     /// before it got here, such as one its scheduler replaced, starts no pass,
     /// so none begins after `cancel` has returned.
     @Test func cancelledCallerStartsNoPass() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let coordinator = pass.coordinator()
         let check = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -408,7 +407,7 @@ import KiteEngine
     /// discovers the address.
     @MainActor @Test(arguments: OwnershipLoss.allCases)
     func checksThatComeBackAreFresh(_ loss: OwnershipLoss) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let owner = Ownership()
         let coordinator = pass.coordinator(ownership: { await owner.answer() })
         // A completed pass makes the next check due in five minutes.
@@ -445,7 +444,7 @@ import KiteEngine
     /// ordinary check keeps to the due date, a fresh or a manual one doesn't, each
     /// result reaches the host, and a network change stops the running pass.
     @MainActor @Test func schedulerRunsItsCoordinator() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let coordinator = pass.coordinator()
         let timers = SchedulerHarness(), scheduler = timers.makeScheduler(running: coordinator)
         defer { timers.close(scheduler) }
@@ -493,12 +492,12 @@ import KiteEngine
     /// which network this is or who owns the checks, and changes neither DNS nor
     /// the saved status.
     @Test func tokenTestOnlyReadsTheRecords() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var configuration = pass.configuration; configuration.records[0].enabled = false
-        try pass.store.save(configuration)
+        try await pass.save(configuration)
         await pass.network.pause()
         let store = pass.store, locked = Recorder<Bool>()
-        await pass.services.whenListing { _ in await locked.record((try? store.lock()) == nil) }
+        await pass.services.whenListing { _ in await locked.record((try? await store.withLock { _ in }) == nil) }
         #expect(try await pass.coordinator(owns: false).testToken() == 2)
         #expect(await pass.services.listedNames == [one, two])
         #expect(await pass.services.requests.count == 2)
@@ -510,7 +509,7 @@ import KiteEngine
     /// A server limit counts for token tests and checks alike: one that a test
     /// meets holds back the next check, and a saved one holds back a test.
     @Test func tokenTestKeepsTheServerLimit() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
         await #expect(throws: DDNSError.self) { try await pass.coordinator().testToken() }
         await pass.services.answer(one, with: nil)
@@ -526,21 +525,21 @@ import KiteEngine
     /// What stops a token test reaches the host and isn't saved: whether checks
     /// stop for a rejected token stays the next check's decision.
     @Test func tokenTestReportsWhatStoppedIt() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.answer(two, with: HTTPResponse(data: Data(), status: 401))
         await #expect(throws: DDNSError.authentication) { try await pass.coordinator().testToken() }
         #expect(try pass.store.status().blockedRevision == nil)
 
         // While a pass runs, a test asks nothing.
-        let running = try pass.store.lock()
-        await #expect(throws: DDNSError.busy) { try await pass.coordinator().testToken() }
-        withExtendedLifetime(running) {}
+        try await pass.store.withLock { _ in
+            await #expect(throws: DDNSError.busy) { try await pass.coordinator().testToken() }
+        }
         #expect(await pass.services.listedNames == [one, two])
     }
 
     /// With no records, nothing tests the token, and the result says so.
     @Test func tokenTestWithNoRecordsReadsNone() async throws {
-        let pass = try PassHarness(saving: false); defer { pass.remove() }
+        let pass = try await PassHarness(saving: false); defer { pass.remove() }
         #expect(try await pass.coordinator().testToken() == 0)
         #expect(await pass.services.requests.isEmpty)
     }
@@ -553,13 +552,13 @@ import KiteEngine
     /// manual check still runs, once. A server cooldown holds both.
     @Test(arguments: Hold.allCases)
     func manualCheckThatJoinsASkippedPassStillRuns(_ hold: Hold) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var held = UpdateStatus()
         switch hold {
         case .credentialBlock: held.blockedRevision = pass.configuration.revision
         case .cooldown: held.cooldownUntil = pass.now.addingTimeInterval(3_600)
         }
-        try pass.store.save(held)
+        try pass.leave(held)
         let gate = OwnershipGate()
         let coordinator = pass.coordinator(ownership: { await gate.answer() })
         let scheduled = Task { try await coordinator.check() }
@@ -587,7 +586,7 @@ import KiteEngine
     /// without a check. The retry comes when the limit ends, long before the
     /// next check is due: no discovery until then, and one then.
     @MainActor @Test func savedLimitIsRetriedWhenItEnds() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let timers = SchedulerHarness()
         // Each check's coordinator reads the harness's clock.
         let scheduler = timers.makeScheduler(
@@ -602,7 +601,7 @@ import KiteEngine
         var limited = try pass.store.status()
         let end = timers.now.addingTimeInterval(60)
         limited.cooldownUntil = end
-        try pass.store.save(limited)
+        try pass.leave(limited)
         let discoveries = await pass.services.discoveries
 
         await scheduler.networkChanged()
@@ -633,7 +632,7 @@ import KiteEngine
     /// failed save's restart after 25 start no pass, the one retry comes at 30
     /// seconds, and a third limit still doubles the wait.
     @MainActor @Test func repeatedLimitsHoldPathChangesAndSaves() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         // The transport dates a limit's end by the real clock, so the harness's
         // clock runs an hour ahead of it: each saved limit has ended at once.
         let timers = SchedulerHarness(startingAt: Date().addingTimeInterval(3600))
@@ -689,7 +688,7 @@ import KiteEngine
     /// discovers the address here.
     @MainActor @Test(arguments: Handback.allCases)
     func checksHandedBackToTheAppComeSoon(_ handback: Handback) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let app = AppSide()
         let coordinator = pass.coordinator(ownership: { await app.ownsChecks() })
         // A completed pass makes the next check due in five minutes.
@@ -750,16 +749,14 @@ import KiteEngine
     /// Then B's own interval follows.
     @MainActor @Test(arguments: AfterASave.allCases)
     func checksAfterASaveDontWaitForTheOldSchedule(_ path: AfterASave) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var old = UpdateStatus()
         old.configurationRevision = pass.configuration.revision
         old.nextDue = pass.now.addingTimeInterval(path == .overdue ? -60 : 6 * 3_600)
         let limitEnds = pass.now.addingTimeInterval(600)
         if path == .coolingDown { old.cooldownUntil = limitEnds }
-        try pass.store.save(old)
-        var edited = pass.configuration; edited.revision = UUID()
-        try pass.store.save(edited)
-        let saved = try pass.store.configuration()
+        try pass.leave(old)
+        let saved = try await pass.save(pass.configuration)
         let app = AppSide()
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
@@ -774,10 +771,8 @@ import KiteEngine
             cancelPass: {})
         defer { timers.close(scheduler) }
 
-        do {
-            // The helper, or another copy of the app, holds the lock.
-            let held = try pass.store.lock()
-            defer { withExtendedLifetime(held) {} }
+        // The helper, or another copy of the app, holds the lock.
+        try await pass.store.withLock { _ in
             scheduler.schedule(after: 1)  // The save ends.
             #expect(await timers.next() == .waiting(1))
             for _ in 1...2 {
@@ -817,18 +812,18 @@ import KiteEngine
     /// Had the settings stayed A, that check would wait for A's due date.
     @MainActor @Test(arguments: CheckHost.allCases, [true, false])
     func limitHeldCheckAfterASaveWaitsOnlyForTheLimit(_ host: CheckHost, saved: Bool) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var a = pass.configuration
-        a.revision = UUID(); a.updateIntervalSeconds = 21_600; a.backgroundUpdatesRequested = true
-        try pass.store.save(a)
+        a.updateIntervalSeconds = 21_600; a.backgroundUpdatesRequested = true
+        try await pass.save(a)
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
         _ = try await pass.coordinator().check()
         await pass.services.answer(one, with: nil)
         let limited = try pass.store.status()
         let limitEnds = try #require(limited.cooldownUntil), aDue = try #require(limited.nextDue)
         #expect(aDue > limitEnds)
-        var b = a; b.revision = UUID(); b.updateIntervalSeconds = 300
-        if saved { try pass.store.save(b) }
+        var b = a; b.updateIntervalSeconds = 300
+        if saved { b = try await pass.save(b) }
         let discoveries = await pass.services.discoveries
         // The save comes 541 seconds before the limit ends.
         let timers = SchedulerHarness(startingAt: limitEnds.addingTimeInterval(-541))
@@ -878,13 +873,13 @@ import KiteEngine
     /// seconds, and send nothing. When the app's save turns background updates
     /// back on, its reload brings a prompt check, and the pass runs.
     @MainActor @Test func helperWithoutTheChecksWaitsQuietlyUntilReloaded() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var old = UpdateStatus()
         old.configurationRevision = pass.configuration.revision
         old.nextDue = pass.now.addingTimeInterval(-60)
-        try pass.store.save(old)
-        var off = pass.configuration; off.revision = UUID(); off.backgroundUpdatesRequested = false
-        try pass.store.save(off)
+        try pass.leave(old)
+        var off = pass.configuration; off.backgroundUpdatesRequested = false
+        try await pass.save(off)
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
             minimumDelay: 5,
@@ -904,8 +899,8 @@ import KiteEngine
         }
         #expect(await pass.services.requests.isEmpty)
 
-        var on = off; on.revision = UUID(); on.backgroundUpdatesRequested = true
-        try pass.store.save(on)
+        var on = off; on.backgroundUpdatesRequested = true
+        try await pass.save(on)
         await scheduler.interrupt(checkAfter: 1)  // The app's save reloads the helper.
         #expect(await timers.next() == .cancellingPass)
         #expect(await timers.next() == .waiting(1))
@@ -920,7 +915,7 @@ import KiteEngine
     /// request, rather than every second. The first real save brings a prompt
     /// check, and its pass runs.
     @MainActor @Test func newInstallationChecksAnIntervalApartUntilItsFirstSave() async throws {
-        let pass = try PassHarness(saving: false); defer { pass.remove() }
+        let pass = try await PassHarness(saving: false); defer { pass.remove() }
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
             // As the app's check does with the helper off, on the scheduler's clock.
@@ -940,8 +935,7 @@ import KiteEngine
         }
         #expect(await pass.services.requests.isEmpty)
 
-        var saved = pass.configuration; saved.revision = UUID()
-        try pass.store.save(saved)
+        let saved = try await pass.save(pass.configuration)
         scheduler.schedule(after: 1)  // The first save ends.
         #expect(await timers.next() == .waiting(1))
         timers.fire()
@@ -961,16 +955,16 @@ import KiteEngine
     /// waits for that date rather than the host's minimum.
     @MainActor @Test(arguments: CheckHost.allCases)
     func checksJudgeTheSettingsTheyRead(_ host: CheckHost) async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         var a = UpdateStatus()
         a.configurationRevision = pass.configuration.revision
         a.nextDue = pass.now.addingTimeInterval(21_600)
         let limitEnds = pass.now.addingTimeInterval(600)
         a.cooldownUntil = limitEnds
-        try pass.store.save(a)
+        try pass.leave(a)
         // The helper has the checks only while the settings ask for background updates.
-        var b = pass.configuration; b.revision = UUID(); b.backgroundUpdatesRequested = host == .helper
-        try pass.store.save(b)
+        var b = pass.configuration; b.backgroundUpdatesRequested = host == .helper
+        try await pass.save(b)
         let timers = SchedulerHarness(startingAt: pass.now)
         let scheduler = timers.makeScheduler(
             minimumDelay: host == .app ? 1 : 5,
@@ -1060,13 +1054,22 @@ private struct PassHarness {
     /// - Parameter saving: whether the store starts with the records saved, or
     ///   with no settings at all, as on a new installation. `configuration`
     ///   holds the records either way.
-    init(saving: Bool = true) throws {
+    init(saving: Bool = true) async throws {
         store = try SharedStore(directory: directory)
         var configuration = Configuration()
         configuration.records = [record(name: one), record(name: two)]
-        guard saving else { self.configuration = configuration; return }
-        try store.save(configuration)
-        self.configuration = try store.configuration()
+        if saving { configuration = try await store.withLock { try $0.save(configuration) } }
+        self.configuration = configuration
+    }
+    /// Saves `configuration` as a host does, and returns it with its new revision.
+    @discardableResult
+    func save(_ configuration: Configuration) async throws -> Configuration {
+        try await store.withLock { try $0.save(configuration) }
+    }
+    /// Leaves `status` in the store, as if a pass had saved it.
+    func leave(_ status: UpdateStatus) throws {
+        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+        try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
     }
     func coordinator(role: ExecutorRole = .app, owns: Bool = true, at time: Date? = nil) -> UpdateCoordinator {
         coordinator(role: role, ownership: { owns }, at: time)

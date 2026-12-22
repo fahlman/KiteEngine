@@ -2,7 +2,8 @@ import Foundation
 import Darwin
 
 /// Keeps settings and status as binary property lists in a folder the host
-/// chooses. Its `lock()` keeps passes apart, even across processes.
+/// chooses. Anyone can read them at any time. Only the holder of the run lock can
+/// save, through the `LockedStore` that `withLock` gives it.
 public struct SharedStore: Sendable {
     public let directory: URL
     public init(directory: URL) throws {
@@ -58,16 +59,28 @@ public struct SharedStore: Sendable {
         var cooldownUntil: Date?
         var blockedRevision: UUID?
     }
-    /// Saves edited settings. It reads the saved settings and status first, and
-    /// changes nothing if either can't be read: a host that couldn't load them,
-    /// such as a newer version's, can't replace them with its own defaults
-    /// (fahlman/Kite#27). Hold `lock()` from reading the settings to saving them.
-    public func save(_ configuration: Configuration) throws {
-        _ = try self.configuration()
-        _ = try status()
-        try write(configuration.validated(), "Configuration.plist")
+    /// Runs `body` while holding the run lock, which keeps passes apart, even
+    /// across processes. Read the settings, edit them and save them in one `body`,
+    /// so no pass or other edit comes in between.
+    /// - Parameters:
+    ///   - limit: how long to wait for the lock while it's taken, as by a pass
+    ///     that was just cancelled and is about to end.
+    ///   - body: what to do with the lock held. Its argument is the only way to
+    ///     save. Don't keep that argument: the lock is held for as long as it exists.
+    /// - Throws: `DDNSError.busy` if the lock is still taken, or what `body` throws.
+    @discardableResult
+    public func withLock<Value>(waiting limit: Duration = .zero, isolation: isolated (any Actor)? = #isolation,
+                                _ body: (LockedStore) async throws -> Value) async throws -> Value {
+        let lock = try await takeLock(by: .now.advanced(by: limit))
+        defer { withExtendedLifetime(lock) {} }
+        return try await body(LockedStore(store: self, lock: lock))
     }
-    public func save(_ status: UpdateStatus) throws { try write(status, "Status.plist") }
+    private func takeLock(by deadline: ContinuousClock.Instant) async throws -> RunLock {
+        while true {
+            do { return try RunLock(url: directory.appending(path: "Run.lock")) }
+            catch DDNSError.busy where ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        }
+    }
     private struct SchemaVersion: Decodable { var schemaVersion: Int }
     private func read(_ name: String) throws -> Data? {
         do {
@@ -80,21 +93,46 @@ public struct SharedStore: Sendable {
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do { return try PropertyListDecoder().decode(type, from: data) } catch { throw DDNSError.storage }
     }
-    private func write<T: Encodable>(_ value: T, _ name: String) throws {
+    fileprivate func write<T: Encodable>(_ value: T, _ name: String) throws {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         do {
             let data = try encoder.encode(value)
             try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
         } catch { throw DDNSError.storage }
     }
-    public func lock() throws -> RunLock { try RunLock(url: directory.appending(path: "Run.lock")) }
+}
+
+/// A store whose run lock is held, and the only way to save in it. Saving lives
+/// here rather than on `SharedStore` so that no save can land in the middle of a
+/// pass: whoever has one of these has the lock.
+public struct LockedStore: Sendable {
+    let store: SharedStore
+    let lock: RunLock
+
+    /// Saves edited settings under a new revision, so a block or due date saved
+    /// for the old ones doesn't hold back these. It reads the saved settings and
+    /// status first, and changes nothing if either can't be read: a host that
+    /// couldn't load them, such as a newer version's, can't replace them with its
+    /// own defaults (fahlman/Kite#27).
+    /// - Returns: the settings as saved.
+    @discardableResult
+    public func save(_ configuration: Configuration) throws -> Configuration {
+        _ = try store.configuration()
+        _ = try store.status()
+        var edited = try configuration.validated()
+        edited.revision = UUID()
+        try store.write(edited, "Configuration.plist")
+        return edited
+    }
+    /// Not public: a status says what a pass did, so only the engine writes one.
+    func save(_ status: UpdateStatus) throws { try store.write(status, "Status.plist") }
 }
 
 // A fresh file descriptor per acquisition is essential: flock ownership is tied to
 // the open file description, not a Swift actor or a stored process identifier.
-public final class RunLock: Sendable {
+final class RunLock: Sendable {
     private let descriptor: Int32
-    public init(url: URL) throws {
+    init(url: URL) throws {
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw DDNSError.storage }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {

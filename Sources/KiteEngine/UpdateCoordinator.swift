@@ -154,7 +154,11 @@ public actor UpdateCoordinator {
             return try await check(manual: manual, freshContext: freshContext)
         }
         let deadline = ContinuousClock.now.advanced(by: dependencies.timeLimit)
-        let task = Task { try await perform(manual: manual, freshContext: freshContext, deadline: deadline) }
+        let task = Task {
+            try await store.withLock {
+                try await perform(in: $0, manual: manual, freshContext: freshContext, deadline: deadline)
+            }
+        }
         // Running out of time cancels the pass, which saves that reason and
         // returns it like any other.
         let timer = Task { try await Task.sleep(until: deadline); task.cancel() }
@@ -180,8 +184,9 @@ public actor UpdateCoordinator {
     ///   access to a record's zone, `.rateLimited` while a server limit lasts,
     ///   `.busy` while a pass runs, or the first other problem.
     public func testToken() async throws -> Int {
-        let lock = try store.lock()
-        defer { withExtendedLifetime(lock) {} }
+        try await store.withLock { try await readEveryRecord(in: $0) }
+    }
+    private func readEveryRecord(in locked: LockedStore) async throws -> Int {
         let records = try store.configuration().records
         var status = try store.status()
         let now = dependencies.now()
@@ -194,7 +199,7 @@ public actor UpdateCoordinator {
         } catch {
             if case .rateLimited(let until) = error as? DDNSError {
                 status.limit(until: until)
-                try store.save(status)
+                try locked.save(status)
             }
             // A cancelled request ends with the transport's own error.
             try Task.checkCancellation()
@@ -202,9 +207,8 @@ public actor UpdateCoordinator {
         }
         return records.count
     }
-    private func perform(manual: Bool, freshContext: Bool, deadline: ContinuousClock.Instant) async throws -> PassResult {
-        let lock = try store.lock()
-        defer { withExtendedLifetime(lock) {} }
+    private func perform(in locked: LockedStore, manual: Bool, freshContext: Bool,
+                         deadline: ContinuousClock.Instant) async throws -> PassResult {
         let config = try store.configuration()
         var status = try store.status()
         guard await ownership(), role != .helper || config.backgroundUpdatesRequested else {
@@ -230,7 +234,7 @@ public actor UpdateCoordinator {
         status.nextDue = now.addingTimeInterval(Double(config.updateIntervalSeconds)); status.blockedRevision = nil
         if records.isEmpty {
             status.summary = .gettingStarted
-            try store.save(status)
+            try locked.save(status)
             return PassResult(.completed, status: status, configuration: config)
         }
         do {
@@ -278,7 +282,7 @@ public actor UpdateCoordinator {
                         // A failed save isn't this record's failure, so its result stands and the pass
                         // goes on. The save that ends the pass reports the problem if it lasts.
                         saved.confirm(outcome, at: updated)
-                        try? store.save(saved)
+                        try? locked.save(saved)
                     }
                 } catch let error as DDNSError {
                     status.outcomes.append(RecordOutcome(id: record.id, result: .failed(error)))
@@ -318,7 +322,7 @@ public actor UpdateCoordinator {
             default: break
             }
         }
-        try store.save(status)
+        try locked.save(status)
         logger.info("Completed check with \(status.outcomes.count) record outcomes.")
         return PassResult(ran: status, configuration: config)
     }

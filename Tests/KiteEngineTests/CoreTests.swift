@@ -22,7 +22,7 @@ extension PassContext {
     }
     /// A new installation reads its settings many times before the first save. A
     /// host that reloads them, in either process, mustn't see that as an edit.
-    @Test func unsavedSettingsReadAsOneValue() throws {
+    @Test func unsavedSettingsReadAsOneValue() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
@@ -31,8 +31,9 @@ extension PassContext {
         // The app and the helper are separate processes, so the revision is fixed.
         #expect(unsaved.revision.uuidString == "00000000-0000-0000-0000-000000000000")
         #expect(unsaved.records.isEmpty && !unsaved.backgroundUpdatesRequested)
-        var saved = unsaved; saved.revision = UUID()
-        try store.save(saved)
+        // Each save is an edit, whether or not it changed anything.
+        let saved = try await store.withLock { try $0.save(unsaved) }
+        #expect(saved.revision != unsaved.revision && saved.records == unsaved.records)
         #expect(try store.configuration() == saved)
     }
     @Test func namesAndIDNA() throws {
@@ -42,12 +43,12 @@ extension PassContext {
             #expect(throws: DDNSError.self) { try DNSName.normalize(name) }
         }
     }
-    @Test func binaryPersistenceAndUnknownSchemaPreserved() throws {
+    @Test func binaryPersistenceAndUnknownSchemaPreserved() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
         var config = Configuration(); config.records = [record()]
-        try store.save(config)
+        config = try await store.withLock { try $0.save(config) }
         let url = directory.appending(path: "Configuration.plist")
         #expect(try Data(contentsOf: url).starts(with: Data("bplist00".utf8)))
         #expect(try store.configuration() == config)
@@ -66,25 +67,27 @@ extension PassContext {
     }
     /// A host shows `.storage` as a problem with the saved settings. The file
     /// system's own error would reach it as `.unexpected`.
-    @Test func failedSavesAreStorageProblems() throws {
+    @Test func failedSavesAreStorageProblems() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
         // Both files can still be read, as not saved yet, so only the writes fail.
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        #expect(throws: DDNSError.storage) { try store.save(Configuration()) }
-        #expect(throws: DDNSError.storage) { try store.save(UpdateStatus()) }
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        try await store.withLock { locked in
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            #expect(throws: DDNSError.storage) { try locked.save(Configuration()) }
+            #expect(throws: DDNSError.storage) { try locked.save(UpdateStatus()) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
         let file = directory.appending(path: "file"); try Data().write(to: file)
         #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
     }
-    @Test func designatedNetworkPersistsAndNeedsARouter() throws {
+    @Test func designatedNetworkPersistsAndNeedsARouter() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
         var config = Configuration()
         config.networkPolicy = .designated(NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff"))
-        try store.save(config)
+        config = try await store.withLock { try $0.save(config) }
         #expect(try store.configuration() == config)
         config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
         #expect(throws: DDNSError.self) { try config.validated() }
@@ -92,12 +95,12 @@ extension PassContext {
     enum Unreadable: CaseIterable, Sendable { case newerSettings, damagedSettings, newerStatus }
     /// Settings that a host couldn't load are never saved over, and nor are good
     /// ones beside a status it couldn't load, since it may have shown neither.
-    @Test(arguments: Unreadable.allCases) func settingsThatCannotBeLoadedAreKept(_ file: Unreadable) throws {
+    @Test(arguments: Unreadable.allCases) func settingsThatCannotBeLoadedAreKept(_ file: Unreadable) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
         var config = Configuration(); config.records = [record()]
-        try store.save(config)
+        try await store.withLock { try $0.save(config) }
         let settings = directory.appending(path: "Configuration.plist"), encoder = PropertyListEncoder()
         switch file {
         case .newerSettings: config.schemaVersion += 1; try encoder.encode(config).write(to: settings)
@@ -107,10 +110,12 @@ extension PassContext {
             try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
         }
         let saved = try Data(contentsOf: settings)
-        #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) { try store.save(Configuration()) }
+        await #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) {
+            try await store.withLock { try $0.save(Configuration()) }
+        }
         #expect(try Data(contentsOf: settings) == saved)
     }
-    @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
+    @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
@@ -118,7 +123,7 @@ extension PassContext {
         var status = UpdateStatus()
         status.summary = .stopped(.paused(.awayFromDesignatedNetwork))
         status.outcomes = [RecordOutcome(id: UUID(), result: .notCompleted(.rateLimited(Date(timeIntervalSince1970: 1_000))))]
-        try store.save(status)
+        try await store.withLock { try $0.save(status) }
         let saved = try store.status()
         #expect(saved.summary == status.summary && saved.outcomes == status.outcomes)
 
@@ -419,7 +424,7 @@ extension PassContext {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
         var configuration = Configuration(); configuration.records = [record()]
-        try store.save(configuration)
+        try await store.withLock { [configuration] in try $0.save(configuration) }
         var dependencies = UpdateCoordinator.Dependencies(token: { "fixture" }, transport: { SilentTransport() })
         dependencies.timeLimit = .milliseconds(500)
         let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
@@ -448,7 +453,7 @@ extension PassContext {
 }
 
 @Suite struct ProcessLockTests {
-    @Test func anotherProcessCannotEnterAndCrashReleasesLock() throws {
+    @Test func anotherProcessCannotEnterAndCrashReleasesLock() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
@@ -461,10 +466,32 @@ extension PassContext {
         try process.run()
         defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
         #expect(output.fileHandleForReading.readData(ofLength: 2) == Data("L\n".utf8))
-        #expect(throws: DDNSError.busy) { try store.lock() }
+        await #expect(throws: DDNSError.busy) { try await store.withLock { _ in } }
         kill(process.processIdentifier, SIGKILL); process.waitUntilExit()
-        let acquired = try store.lock()
-        withExtendedLifetime(acquired) {}
+        try await store.withLock { _ in }
+    }
+
+    /// A save can wait for a pass it cancelled to let go of the lock. Only the
+    /// lock is waited for: a busy error from the work itself comes back at once,
+    /// and the work isn't done twice.
+    @Test func lockCanBeWaitedFor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let (held, hold) = AsyncStream.makeStream(of: Void.self)
+        let pass = Task {
+            try await store.withLock { _ in
+                hold.yield()
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        for await _ in held { break }
+        var runs = 0
+        await #expect(throws: DDNSError.busy) {
+            try await store.withLock(waiting: .seconds(30)) { _ in runs += 1; throw DDNSError.busy }
+        }
+        #expect(runs == 1)
+        try await pass.value
     }
 }
 

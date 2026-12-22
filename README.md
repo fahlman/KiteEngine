@@ -97,13 +97,11 @@ final class Updates {
         scheduler?.stop()                       // a pending network change stays pending
         defer { scheduler?.schedule(after: 1) } // checks resume even if saving fails
         await coordinator.cancel()
-        do {
-            let lock = try store.lock()         // DDNSError.busy while another process checks
-            defer { withExtendedLifetime(lock) {} }
+        // DDNSError.busy while another process checks.
+        try await store.withLock { locked in
             var settings = try store.configuration()
             settings.records = records
-            settings.revision = UUID()
-            try store.save(settings)
+            try locked.save(settings)
         }
     }
 }
@@ -169,14 +167,15 @@ The example keeps the engine's rules for your app:
   path arrives, and that path arrives as the first change. A check before then,
   such as one after a save, finds no connection. The first path's check is fresh,
   so a due date that check left doesn't hold it back.
-- **Edit settings under the lock, with a new revision.** Hold `store.lock()` from
-  reading the settings to saving them, so no pass runs meanwhile, in this process
-  or another. The new `revision` keeps a block or due date saved for the old
-  settings from holding back the new ones. `lock()` throws `DDNSError.busy`
-  while another process checks; try again shortly. Stop the scheduler before
-  the save, and plan the next check after the lock is released. `save(_:)`
-  changes nothing and throws if the saved settings or status can't be read, as
-  when a newer version wrote them, so your defaults never replace them.
+- **Edit settings inside `withLock`.** Only what it hands your closure can save,
+  so no pass runs between reading the settings and saving them, in this process
+  or another. Stop the scheduler first, and plan the next check once `withLock`
+  has returned. It throws `DDNSError.busy` while another process checks; pass
+  `waiting:` to keep trying for a while. Each save gives the settings a new
+  `revision`, so a block or due date saved for the old ones doesn't hold them
+  back. `save(_:)` changes nothing and throws if the saved settings or status
+  can't be read, as when a newer version wrote them, so your defaults never
+  replace them.
 - **Wait until the next check is due.** Your `delay` closure returns the wait
   before an ordinary check. `CheckScheduler.helperDelay(after:)` takes it from
   the check itself: the status it returned, judged by the settings it read under

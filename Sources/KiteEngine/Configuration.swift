@@ -64,7 +64,8 @@ public struct Configuration: Codable, Equatable, Sendable {
     /// The longest update interval, in seconds, and so the longest wait.
     static let longestInterval: TimeInterval = 86_400
     public var schemaVersion = 1
-    public var revision = UUID()
+    /// Names these settings as they were saved. Each save gives them a new one.
+    public internal(set) var revision = UUID()
     public var updateIntervalSeconds = 300
     public var backgroundUpdatesRequested = false
     public var networkPolicy: NetworkPolicy = .followCurrent
