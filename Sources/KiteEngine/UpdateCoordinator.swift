@@ -190,8 +190,8 @@ public actor UpdateCoordinator {
     ///     isn't due yet.
     /// - Throws: `DDNSError.busy` while a save, a token test or another process
     ///   holds the run lock, why the settings or the status couldn't be read or
-    ///   saved, or `CancellationError` if the caller was cancelled before this
-    ///   began. What stops a pass isn't thrown: the result's status says it.
+    ///   saved, or `CancellationError` if the caller was cancelled before its own
+    ///   pass began. What stops a pass isn't thrown: the result's status says it.
     public func check(manual: Bool = false, freshContext: Bool = false) async throws -> PassResult {
         // A caller cancelled before it got here, such as a check its scheduler
         // has replaced, starts nothing, so no pass begins after `cancel` returned.
