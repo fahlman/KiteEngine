@@ -1,12 +1,12 @@
 import Foundation
 import Network
 
-public struct IPAddress: Equatable, Sendable {
-    public let type: RecordType
-    public let bytes: Data
-    public let text: String
+struct IPAddress: Equatable, Sendable {
+    let type: RecordType
+    let bytes: Data
+    let text: String
 
-    public init(_ text: String, type: RecordType, requirePublic: Bool = true) throws {
+    init(_ text: String, type: RecordType, requirePublic: Bool = true) throws {
         self.type = type
         guard !text.contains("%") else { throw DDNSError.invalidAddress }
         switch type {
@@ -19,7 +19,7 @@ public struct IPAddress: Equatable, Sendable {
         }
         if requirePublic && !isPublic { throw DDNSError.invalidAddress }
     }
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.type == rhs.type && lhs.bytes == rhs.bytes }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.type == rhs.type && lhs.bytes == rhs.bytes }
     private var isPublic: Bool {
         let b = Array(bytes)
         if type == .A {

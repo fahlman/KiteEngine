@@ -488,6 +488,63 @@ import KiteEngine
         #expect(timers.shown.count == 3)
     }
 
+    /// A token test holds the run lock and reads every saved record, even one
+    /// that's off. It does nothing else: it asks for no address, doesn't mind
+    /// which network this is or who owns the checks, and changes neither DNS nor
+    /// the saved status.
+    @Test func tokenTestOnlyReadsTheRecords() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.records[0].enabled = false
+        try pass.store.save(configuration)
+        await pass.network.pause()
+        let store = pass.store, locked = Recorder<Bool>()
+        await pass.services.whenListing { _ in await locked.record((try? store.lock()) == nil) }
+        #expect(try await pass.coordinator(owns: false).testToken() == 2)
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(await pass.services.requests.count == 2)
+        #expect(await locked.values == [true, true])
+        let status = try store.status()
+        #expect(status.lastCheck == nil && status.runID == nil && status.outcomes.isEmpty)
+    }
+
+    /// A server limit counts for token tests and checks alike: one that a test
+    /// meets holds back the next check, and a saved one holds back a test.
+    @Test func tokenTestKeepsTheServerLimit() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
+        await #expect(throws: DDNSError.self) { try await pass.coordinator().testToken() }
+        await pass.services.answer(one, with: nil)
+        let limitEnds = try #require(pass.store.status().cooldownUntil)
+        #expect(limitEnds > pass.now.addingTimeInterval(500))
+
+        #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: limitEnds))
+        await #expect(throws: DDNSError.rateLimited(limitEnds)) { try await pass.coordinator().testToken() }
+        #expect(await pass.services.listedNames == [one])
+        #expect(try await pass.coordinator(at: limitEnds).testToken() == 2)
+    }
+
+    /// What stops a token test reaches the host and isn't saved: whether checks
+    /// stop for a rejected token stays the next check's decision.
+    @Test func tokenTestReportsWhatStoppedIt() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        await pass.services.answer(two, with: HTTPResponse(data: Data(), status: 401))
+        await #expect(throws: DDNSError.authentication) { try await pass.coordinator().testToken() }
+        #expect(try pass.store.status().blockedRevision == nil)
+
+        // While a pass runs, a test asks nothing.
+        let running = try pass.store.lock()
+        await #expect(throws: DDNSError.busy) { try await pass.coordinator().testToken() }
+        withExtendedLifetime(running) {}
+        #expect(await pass.services.listedNames == [one, two])
+    }
+
+    /// With no records, nothing tests the token, and the result says so.
+    @Test func tokenTestWithNoRecordsReadsNone() async throws {
+        let pass = try PassHarness(saving: false); defer { pass.remove() }
+        #expect(try await pass.coordinator().testToken() == 0)
+        #expect(await pass.services.requests.isEmpty)
+    }
+
     enum Hold: CaseIterable, Sendable { case credentialBlock, cooldown }
 
     /// Codex-F3 on fahlman/Kite#19: a manual check that comes while a scheduled

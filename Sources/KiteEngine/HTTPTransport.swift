@@ -54,15 +54,11 @@ public final class SystemHTTPTransport: HTTPTransport {
     }
 }
 
-public struct PassContext: Sendable {
-    /// The longest a pass may run.
-    static let timeLimit = Duration.seconds(120)
-    public var deadline: ContinuousClock.Instant
-    public var validate: @Sendable () async throws -> Void
-    public init(validate: @escaping @Sendable () async throws -> Void = {}) {
-        deadline = ContinuousClock.now.advanced(by: Self.timeLimit); self.validate = validate
-    }
-    public func check() async throws {
+/// What must still hold before each request: time is left, and `validate` passes.
+struct PassContext: Sendable {
+    let deadline: ContinuousClock.Instant
+    let validate: @Sendable () async throws -> Void
+    func check() async throws {
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline else { throw DDNSError.timeout }
         try await validate()
@@ -105,10 +101,9 @@ func isTransient(_ error: any Error) -> Bool {
     return false
 }
 
-public struct IPDiscovery: Sendable {
-    private let transport: any HTTPTransport
-    public init(transport: any HTTPTransport = SystemHTTPTransport()) { self.transport = transport }
-    public func address(for type: RecordType, context: PassContext) async throws -> IPAddress {
+struct IPDiscovery: Sendable {
+    let transport: any HTTPTransport
+    func address(for type: RecordType, context: PassContext) async throws -> IPAddress {
         let endpoint = type == .A ? "https://api.ipify.org/" : "https://api6.ipify.org/"
         for attempt in 0...2 {
             try await context.check()

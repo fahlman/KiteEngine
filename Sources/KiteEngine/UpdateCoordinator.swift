@@ -88,8 +88,8 @@ public actor UpdateCoordinator {
         /// Makes the transport for one pass; address discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
         public var now: @Sendable () -> Date
-        /// How long a pass may run. Only tests shorten it.
-        var timeLimit = PassContext.timeLimit
+        /// How long a pass or a token test may run. Only tests shorten it.
+        var timeLimit = Duration.seconds(120)
         public init(token: @escaping @Sendable () throws -> String,
                     transport: @escaping @Sendable () -> any HTTPTransport = { SystemHTTPTransport() },
                     now: @escaping @Sendable () -> Date = { Date() }) {
@@ -164,6 +164,44 @@ public actor UpdateCoordinator {
         defer { timer.cancel(); if active?.task == task { active = nil } }
         return try await task.value
     }
+    /// Tests the token by reading every saved record, even one that's turned off,
+    /// as a pass reads it. It changes no DNS, so it runs on any network and in a
+    /// process that doesn't own the checks, and it doesn't show whether the token
+    /// may edit the records. It works with user and account API tokens alike;
+    /// Cloudflare's own verify endpoints each answer for only one kind, and the
+    /// account one needs an account ID (fahlman/Kite#9).
+    ///
+    /// It holds the run lock, so no pass runs meanwhile, and it honors the server's
+    /// limit as a pass does: a saved one holds the test back, and a new one is
+    /// saved for the next check. To stop it, cancel the task that called it.
+    /// - Returns: how many records it read. With none saved, it asks Cloudflare
+    ///   nothing, so 0 says nothing about the token.
+    /// - Throws: `DDNSError.authentication` if Cloudflare rejects the token or its
+    ///   access to a record's zone, `.rateLimited` while a server limit lasts,
+    ///   `.busy` while a pass runs, or the first other problem.
+    public func testToken() async throws -> Int {
+        let lock = try store.lock()
+        defer { withExtendedLifetime(lock) {} }
+        let records = try store.configuration().records
+        var status = try store.status()
+        let now = dependencies.now()
+        status.dropTimesFromLaterClock(now: now)
+        if let until = status.serverLimit(now: now) { throw DDNSError.rateLimited(until) }
+        let client = CloudflareClient(token: try dependencies.token(), transport: dependencies.transport())
+        let context = PassContext(deadline: .now.advanced(by: dependencies.timeLimit), validate: {})
+        do {
+            for record in records { try await client.checkRecordAccess(record, context: context) }
+        } catch {
+            if case .rateLimited(let until) = error as? DDNSError {
+                status.limit(until: until)
+                try store.save(status)
+            }
+            // A cancelled request ends with the transport's own error.
+            try Task.checkCancellation()
+            throw error
+        }
+        return records.count
+    }
     private func perform(manual: Bool, freshContext: Bool, deadline: ContinuousClock.Instant) async throws -> PassResult {
         let lock = try store.lock()
         defer { withExtendedLifetime(lock) {} }
@@ -174,7 +212,7 @@ public actor UpdateCoordinator {
         }
         let now = dependencies.now()
         status.dropTimesFromLaterClock(now: now)
-        if let until = status.cooldownUntil, until > now {
+        if let until = status.serverLimit(now: now) {
             return PassResult(.coolingDown(until: until), status: status, configuration: config)
         }
         if status.blockedRevision == config.revision, !manual {
@@ -198,11 +236,10 @@ public actor UpdateCoordinator {
         do {
             let types = Set(records.map(\.type))
             let generation = try await network.context(policy: config.networkPolicy, types: types)
-            var context = PassContext { [network, ownership] in
+            let context = PassContext(deadline: deadline) { [network, ownership] in
                 guard await ownership() else { throw DDNSError.networkChanged }
                 try await network.validate(generation, policy: config.networkPolicy, types: types)
             }
-            context.deadline = deadline
             let token = try dependencies.token()
             let transport = dependencies.transport()
             let client = CloudflareClient(token: token, transport: transport)
@@ -273,9 +310,7 @@ public actor UpdateCoordinator {
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
                 RecordOutcome(id: $0.id, result: .notCompleted(reason))
             }
-            if case .rateLimited(let until) = reason {
-                status.cooldownUntil = until; status.nextDue = max(status.nextDue ?? until, until)
-            }
+            if case .rateLimited(let until) = reason { status.limit(until: until) }
             switch reason {
             // Not `.keychain`: a locked Keychain opens again without an edit, and
             // the next check that finds it locked sends nothing.

@@ -2,6 +2,13 @@ import Foundation
 import Testing
 @testable import KiteEngine
 
+extension PassContext {
+    /// A pass with time left. It runs on any network, unless `validate` says otherwise.
+    init(validate: @escaping @Sendable () async throws -> Void = {}) {
+        self.init(deadline: .now.advanced(by: .seconds(120)), validate: validate)
+    }
+}
+
 @Suite struct ConfigurationTests {
     @Test func defaultsAndValidation() throws {
         let configuration = try Configuration().validated()

@@ -57,6 +57,16 @@ public struct UpdateStatus: Codable, Sendable {
         nextDue = nil; cooldownUntil = nil
     }
 
+    /// When the server's saved limit ends, if it still holds requests back.
+    func serverLimit(now: Date) -> Date? {
+        guard let cooldownUntil, cooldownUntil > now else { return nil }
+        return cooldownUntil
+    }
+    /// Keeps the limit the server just set. No check is due before it ends.
+    mutating func limit(until: Date) {
+        cooldownUntil = until; nextDue = max(nextDue ?? until, until)
+    }
+
     /// The wait before the next scheduled check of `configuration`, as the
     /// coordinator would allow it: after any server limit, and for a status
     /// checked against these settings, after its due date.

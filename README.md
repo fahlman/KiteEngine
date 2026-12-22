@@ -190,6 +190,10 @@ The example keeps the engine's rules for your app:
   an edit or a manual check, as they do when Cloudflare rejects the token. It
   throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
   be read, such as while it's locked, and the next due check tries again.
+- **Test the token with `testToken()`.** The coordinator reads each saved record
+  and changes nothing. It holds the run lock and keeps to the server's limits, as
+  a check does, so stop the scheduler first, as for a save. It returns how many
+  records it read: with none saved, 0 says nothing about the token.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until

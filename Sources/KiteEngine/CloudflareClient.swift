@@ -8,12 +8,12 @@ struct CloudflareRecord: Codable, Sendable {
 }
 
 // JSON exists only at this external API boundary. Nothing encoded here is persisted.
-public struct CloudflareClient: Sendable {
-    private let transport: any HTTPTransport
-    private let token: String
-    public init(token: String, transport: any HTTPTransport = SystemHTTPTransport()) {
-        self.token = token; self.transport = transport
-    }
+//
+// Not public: only a coordinator uses it, so no host can reach DNS without the
+// run lock, a pass's ownership and network checks, or the server's limit.
+struct CloudflareClient: Sendable {
+    let token: String
+    let transport: any HTTPTransport
     private struct Envelope<T: Decodable>: Decodable {
         var success: Bool
         var result: T?
@@ -55,19 +55,14 @@ public struct CloudflareClient: Sendable {
         return match
     }
 
-    /// Reads a record as an update does, without changing it. Reading each saved
-    /// record is how a host tests its token. It works with user and account API
-    /// tokens alike; Cloudflare's own verify endpoints each answer for only one
-    /// kind, and the account one needs an account ID (fahlman/Kite#9). It doesn't
-    /// show whether the token may edit the record.
+    /// Reads a record as an update does, without changing it. That tests the token
+    /// for the record's zone.
     /// - Throws: `DDNSError.authentication` if Cloudflare rejects the token or its
-    ///   access to the record's zone.
-    public func checkRecordAccess(_ config: RecordConfiguration, context: PassContext) async throws {
+    ///   access to the zone.
+    func checkRecordAccess(_ config: RecordConfiguration, context: PassContext) async throws {
         _ = try await uniqueRecord(config, context: context)
     }
 
-    /// Not public: only a coordinator's pass writes DNS, so no host can skip its
-    /// lock, its ownership and network checks, or a server's limit.
     func update(_ config: RecordConfiguration, address: IPAddress, dryRun: Bool,
                 context: PassContext) async throws -> RecordOutcome {
         let record = try await uniqueRecord(config, context: context)

@@ -188,11 +188,11 @@ The package is one module. Each file owns one area:
 | `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
 | `Status.swift` | The saved status, each record's outcome, and when the next check is due |
 | `SharedStore.swift` | Saving settings and status in the host's folder, and the cross-process lock |
-| `CloudflareClient.swift` | Cloudflare requests: finding the one matching record, which is also the token check, and changing its content |
+| `CloudflareClient.swift` | Cloudflare requests: finding the one matching record, which also tests the token, and changing its content |
 | `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |
 | `IPAddress.swift` | Which addresses count as public |
 | `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
-| `UpdateCoordinator.swift` | Running one pass at a time, deciding each record's update, and reporting how each pass ended, with the settings it read (`PassResult`) |
+| `UpdateCoordinator.swift` | Running one pass or token test at a time, deciding each record's update, and reporting how each pass ended, with the settings it read (`PassResult`) |
 | `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's and the helper's waits between checks |
 
 - The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
