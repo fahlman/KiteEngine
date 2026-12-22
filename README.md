@@ -175,8 +175,9 @@ The example keeps the engine's rules for your app:
 - **Edit settings inside `withLock`.** Only what it hands your closure can save,
   so no pass runs between reading the settings and saving them, in this process
   or another. First stop the scheduler, then stop the running pass with the
-  coordinator's `cancel()`, because `stop()` lets it go on. Plan the next check
-  once `withLock` has returned. It throws `DDNSError.busy` while a pass runs, here
+  coordinator's `cancel()`, because `stop()` lets it go on. Allow no manual check
+  until the save is done, since its pass could take the lock first. Plan the next
+  check once `withLock` has returned. It throws `DDNSError.busy` while a pass runs, here
   or in another process; pass `waiting:` to keep trying for a while. Each save
   gives the settings a new `revision`, so a block or due date saved for the old
   ones doesn't hold them back. `save(_:)` changes nothing and throws if the saved
@@ -204,9 +205,9 @@ The example keeps the engine's rules for your app:
   `.stopped(.paused(.awayFromDesignatedNetwork))`.
 - **Test the token with `testToken()`.** The coordinator reads each saved record
   and changes nothing. It holds the run lock and keeps to the server's limits, as
-  a check does. So stop the scheduler and the running pass first, and plan the
-  next check afterward, as for a save. It returns how many records it read: with
-  none saved, 0 says nothing about the token.
+  a check does. So stop the scheduler and the running pass first, allow no manual
+  check until the test ends, and plan the next check afterward, as for a save. It
+  returns how many records it read: with none saved, 0 says nothing about the token.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until
