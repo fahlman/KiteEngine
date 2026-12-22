@@ -63,12 +63,39 @@ struct PassContext: Sendable {
         guard ContinuousClock.now < deadline else { throw DDNSError.timeout }
         try await validate()
     }
-    func wait(attempt: Int) async throws {
+    /// The pause before trying again, a little over a second and then twice that.
+    /// Whoever sends the next request checks the context again first.
+    func wait(beforeRetry retry: Int) async throws {
         try await check()
-        let delay = min(60, pow(2, Double(attempt)) + Double.random(in: 0...0.4))
+        let delay = pow(2, Double(retry - 1)) + Double.random(in: 0...0.4)
         guard ContinuousClock.now.advanced(by: .seconds(delay)) < deadline else { throw DDNSError.timeout }
         try await Task.sleep(for: .seconds(delay), tolerance: .milliseconds(100))
-        try await check()
+    }
+}
+
+extension HTTPTransport {
+    /// Sends a pass's request and returns the answer, if it's a good one. It checks
+    /// the context before each try, and tries again after a failure that may pass.
+    /// - Parameters:
+    ///   - retries: how many more times to try. A write must say 0: one that failed
+    ///     may still have reached the server.
+    ///   - validate: what else the answer must pass, before the rules for any service.
+    func send(_ request: URLRequest, limit: Int, retries: Int, context: PassContext,
+              validate: (HTTPResponse) throws -> Void = { _ in }) async throws -> HTTPResponse {
+        var retry = 0
+        while true {
+            try await context.check()
+            do {
+                let response = try await send(request, limit: limit)
+                try validate(response)
+                try validateHTTP(response)
+                return response
+            } catch {
+                guard retry < retries, isTransient(error) else { throw error }
+                retry += 1
+                try await context.wait(beforeRetry: retry)
+            }
+        }
     }
 }
 
@@ -78,11 +105,7 @@ func validateHTTP(_ response: HTTPResponse) throws {
         var until = now.addingTimeInterval(300)
         if let value = response.retryAfter {
             if let seconds = Double(value), seconds.isFinite, seconds >= 0 { until = now.addingTimeInterval(seconds) }
-            else {
-                let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-                if let date = formatter.date(from: value) { until = max(now.addingTimeInterval(1), date) }
-            }
+            else if let date = try? Date.HTTPFormatStyle().parse(value) { until = max(now.addingTimeInterval(1), date) }
         }
         // No wait is longer than the longest update interval.
         throw DDNSError.rateLimited(min(until, now.addingTimeInterval(Configuration.longestInterval)))
@@ -105,18 +128,8 @@ struct IPDiscovery: Sendable {
     let transport: any HTTPTransport
     func address(for type: RecordType, context: PassContext) async throws -> IPAddress {
         let endpoint = type == .A ? "https://api.ipify.org/" : "https://api6.ipify.org/"
-        for attempt in 0...2 {
-            try await context.check()
-            do {
-                let response = try await transport.send(URLRequest(url: URL(string: endpoint)!), limit: 1024)
-                try validateHTTP(response)
-                guard let text = String(data: response.data, encoding: .utf8) else { throw DDNSError.invalidAddress }
-                return try IPAddress(text.trimmingCharacters(in: .whitespacesAndNewlines), type: type)
-            } catch {
-                guard attempt < 2, isTransient(error) else { throw error }
-                try await context.wait(attempt: attempt)
-            }
-        }
-        throw DDNSError.timeout
+        let response = try await transport.send(URLRequest(url: URL(string: endpoint)!), limit: 1024, retries: 2, context: context)
+        guard let text = String(data: response.data, encoding: .utf8) else { throw DDNSError.invalidAddress }
+        return try IPAddress(text.trimmingCharacters(in: .whitespacesAndNewlines), type: type)
     }
 }

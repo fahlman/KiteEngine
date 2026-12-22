@@ -16,7 +16,7 @@ struct CloudflareClient: Sendable {
     let transport: any HTTPTransport
     private struct Envelope<T: Decodable>: Decodable {
         var success: Bool
-        var result: T?
+        var result: T
         var result_info: PageInfo?
     }
     private struct PageInfo: Decodable { var page: Int; var total_pages: Int; var count: Int; var total_count: Int }
@@ -33,7 +33,8 @@ struct CloudflareClient: Sendable {
                 path: "zones/\(config.zoneID)/dns_records", query: [
                     URLQueryItem(name: "name", value: config.name), URLQueryItem(name: "type", value: config.type.rawValue),
                     URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "per_page", value: "100")], context: context)
-            guard let records = envelope.result, let info = envelope.result_info,
+            let records = envelope.result
+            guard let info = envelope.result_info,
                   info.page == page, (0...100).contains(info.total_pages), info.count == records.count,
                   info.total_count >= 0, expectedPages == nil || expectedPages == info.total_pages,
                   expectedTotal == nil || expectedTotal == info.total_count else { throw DDNSError.invalidResponse }
@@ -71,12 +72,12 @@ struct CloudflareClient: Sendable {
         }
         if dryRun { return RecordOutcome(id: config.id, result: .preview, address: address.text) }
         let path = "zones/\(config.zoneID)/dns_records/\(record.id)"
-        for attempt in 0...2 {
-            try await context.check()
+        var retry = 0
+        while true {
             do {
                 let envelope: Envelope<CloudflareRecord> = try await request(path: path, method: "PATCH",
                     body: JSONEncoder().encode(ContentPatch(content: address.text)), context: context)
-                guard let updated = envelope.result else { throw DDNSError.invalidResponse }
+                let updated = envelope.result
                 try validateIdentity(updated, config: config, recordID: record.id)
                 guard try IPAddress(updated.content, type: config.type, requirePublic: false) == address else {
                     throw DDNSError.invalidResponse
@@ -86,18 +87,17 @@ struct CloudflareClient: Sendable {
                 // A failed mutation may have reached Cloudflare. Read this exact ID
                 // before any retry; never select a replacement record mid-pass.
                 guard isTransient(error) else { throw error }
-                try await context.check()
                 let readback: Envelope<CloudflareRecord> = try await request(path: path, context: context)
-                guard let current = readback.result else { throw DDNSError.invalidResponse }
+                let current = readback.result
                 try validateIdentity(current, config: config, recordID: record.id)
                 if try IPAddress(current.content, type: config.type, requirePublic: false) == address {
                     return RecordOutcome(id: config.id, result: .confirmedAfterReconnecting, address: address.text)
                 }
-                guard attempt < 2 else { throw error }
-                try await context.wait(attempt: attempt)
+                guard retry < 2 else { throw error }
+                retry += 1
+                try await context.wait(beforeRetry: retry)
             }
         }
-        throw DDNSError.timeout
     }
 
     /// A name that isn't a DNS name isn't the record's either. That's Cloudflare's
@@ -131,22 +131,11 @@ struct CloudflareClient: Sendable {
         var request = URLRequest(url: url.url!); request.httpMethod = method; request.httpBody = body
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        for attempt in 0...(method == "GET" ? 2 : 0) {
-            try await context.check()
-            do {
-                let response = try await transport.send(request, limit: 1_048_576)
-                try validateToken(response)
-                try validateHTTP(response)
-                let envelope: Envelope<T>
-                do { envelope = try JSONDecoder().decode(Envelope<T>.self, from: response.data) }
-                catch { throw DDNSError.invalidResponse }
-                guard envelope.success, envelope.result != nil else { throw DDNSError.invalidResponse }
-                return envelope
-            } catch {
-                guard method == "GET", attempt < 2, isTransient(error) else { throw error }
-                try await context.wait(attempt: attempt)
-            }
+        let response = try await transport.send(request, limit: 1_048_576, retries: method == "GET" ? 2 : 0,
+                                                context: context, validate: validateToken)
+        guard let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: response.data), envelope.success else {
+            throw DDNSError.invalidResponse
         }
-        throw DDNSError.timeout
+        return envelope
     }
 }

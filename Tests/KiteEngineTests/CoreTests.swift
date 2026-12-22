@@ -402,6 +402,19 @@ extension PassContext {
         do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
         catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
     }
+    /// A server can also give the time when its limit ends.
+    @Test func retryAfterCanBeADate() throws {
+        let end = Date(timeIntervalSinceNow: 3_600)
+        do {
+            try validateHTTP(HTTPResponse(data: Data(), status: 503, retryAfter: Date.HTTPFormatStyle().format(end)))
+            Issue.record("Expected cooldown")
+        } catch DDNSError.rateLimited(let until) { #expect(abs(until.timeIntervalSince(end)) <= 1) }
+        // The form that RFC 9110 gives. A time that has passed is a limit all the same.
+        do {
+            try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "Sun, 06 Nov 1994 08:49:37 GMT"))
+            Issue.record("Expected cooldown")
+        } catch DDNSError.rateLimited(let until) { #expect((-5...1).contains(until.timeIntervalSinceNow)) }
+    }
     /// The wait a server asks for is capped at the longest update interval.
     @Test(arguments: ["172800", "99999999999", "Fri, 31 Dec 9999 23:59:59 GMT"])
     func retryAfterIsCapped(retryAfter: String) throws {
