@@ -44,6 +44,9 @@ public actor NetworkObserver: NetworkEligibility {
     }
     /// Call it with true when the Mac is about to sleep, and with false once it
     /// wakes. Either one stops the running pass, and checks in between send nothing.
+    /// Make the calls in order: if the one for waking came first, checks would send
+    /// nothing until the Mac had slept and woken again. A task for each call doesn't
+    /// keep their order.
     public func setSleeping(_ value: Bool) async {
         sleeping = value; generation = UUID()
         await onChange?()

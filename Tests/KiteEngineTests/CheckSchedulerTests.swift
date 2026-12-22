@@ -47,6 +47,24 @@ struct CheckSchedulerTests {
         #expect(await harness.next() == .checking(manual: false, fresh: true))
     }
 
+    /// Releasing a scheduler ends its planned wait, which could last a day.
+    @Test func releasedSchedulerEndsItsWait() async {
+        let (starts, started) = AsyncStream.makeStream(of: Void.self)
+        let (ends, ended) = AsyncStream.makeStream(of: Bool.self)
+        var scheduler: CheckScheduler? = CheckScheduler(
+            check: { _, _ in .delegated }, delay: { _ in 60 }, cancelPass: {},
+            sleep: { _ in
+                started.yield()
+                // If nothing cancels the wait, it ends by itself, and the test fails.
+                do { try await Task.sleep(for: .seconds(20)) } catch { ended.yield(true); throw error }
+                ended.yield(false)
+            })
+        scheduler?.schedule(after: 60)
+        for await _ in starts { break }
+        scheduler = nil
+        for await cancelled in ends { #expect(cancelled); break }
+    }
+
     enum Unfinished: CaseIterable, Sendable { case thrown, interrupted }
 
     /// App path 2 and the helper's: a fresh check that fails, or whose pass

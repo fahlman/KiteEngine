@@ -113,6 +113,10 @@ public final class CheckScheduler {
         self.minimumDelay = minimumDelay; self.sleep = sleep; self.now = now
     }
 
+    /// A released scheduler's wait would do nothing when it ends, up to a day later,
+    /// so it ends now.
+    deinit { planned?.cancel() }
+
     /// A cancellable wait with tolerance, so the system can coalesce timers.
     public nonisolated static func wait(_ seconds: TimeInterval) async throws {
         try await Task.sleep(for: .seconds(seconds), tolerance: .seconds(min(seconds / 10, 2)))
