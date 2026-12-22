@@ -496,6 +496,23 @@ import KiteEngine
         #expect(next.status.nextDue == pass.now.addingTimeInterval(Double(pass.configuration.updateIntervalSeconds)))
     }
 
+    /// A check asked for while a stopped pass is still ending, as when the network
+    /// has just changed, runs its own pass. It doesn't report that it was cancelled.
+    @Test func checkAfterACancellationRunsItsOwnPass() async throws {
+        let pass = try await PassHarness(); defer { pass.remove() }
+        let gate = OwnershipGate()
+        let coordinator = pass.coordinator(ownership: { await gate.answer() })
+        let stopped = Task { try await coordinator.check() }
+        await gate.asked()
+        let cancelling = await startCancelling(on: coordinator)
+        let manual = await startCheck(on: coordinator, manual: true)
+        await gate.open()
+        await cancelling.value
+        #expect(try await stopped.value.ending == .interrupted)
+        #expect(try await manual.value.ending == .completed)
+        #expect(await pass.services.discoveries == 1)
+    }
+
     /// URLSession ends a cancelled request with `URLError.cancelled`, not
     /// `CancellationError`. On the last record, no later step notices the
     /// cancellation, so the pass must tell it from a failed connection.
@@ -1333,6 +1350,11 @@ private actor Recorder<Value: Sendable> {
 /// reached the coordinator. Here, it has joined the running pass.
 private func startCheck(on coordinator: isolated UpdateCoordinator, manual: Bool) -> Task<PassResult, any Error> {
     Task.immediate { try await coordinator.check(manual: manual) }
+}
+/// Starts stopping the running pass in the same way: when this returns, the pass is
+/// cancelled, but it may not have ended.
+private func startCancelling(on coordinator: isolated UpdateCoordinator) -> Task<Void, Never> {
+    Task.immediate { await coordinator.cancel() }
 }
 
 /// Answers whether this process owns the checks, each time the coordinator

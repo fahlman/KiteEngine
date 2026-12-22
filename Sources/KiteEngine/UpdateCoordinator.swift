@@ -178,13 +178,16 @@ public actor UpdateCoordinator {
         self.store = store; self.network = network; self.role = role
         self.dependencies = dependencies; self.logger = logger; self.ownership = ownership
     }
-    /// Stops the running pass, if any, and returns once it has ended.
+    /// Stops the running pass, if any, and returns once it has ended. A check asked
+    /// for in the meantime runs its own pass after that one, so ask for none until
+    /// the work that needs the pass stopped, such as a save, is done.
     public func cancel() async {
         let task = active?.task; task?.cancel(); _ = try? await task?.value
     }
     /// Runs one pass, or joins the running one. A request that joins a pass
-    /// shares its result, unless the pass skipped what this request may not
-    /// skip; then this request runs its own pass once the joined one has ended.
+    /// shares its result, unless the pass had already been stopped, or skipped what
+    /// this request may not skip; then this request runs its own pass once the
+    /// joined one has ended.
     /// A server cooldown always applies.
     /// - Parameters:
     ///   - manual: the user asked, so it runs even if the settings are blocked or
@@ -204,10 +207,16 @@ public actor UpdateCoordinator {
         try Task.checkCancellation()
         let request = Request(manual: manual, freshContext: freshContext)
         if let joined = active {
-            let result = try await joined.task.value
-            // A manual check runs despite a credential block, and a manual or
-            // fresh one before the due date (Codex-F3 on fahlman/Kite#19).
-            guard case .skipped = result.ending, !joined.request.covers(request) else { return try reported(result) }
+            if joined.task.isCancelled {
+                // That pass was stopped before this request came, so how it ends
+                // doesn't answer this one.
+                _ = try? await joined.task.value
+            } else {
+                let result = try await joined.task.value
+                // A manual check runs despite a credential block, and a manual or
+                // fresh one before the due date (Codex-F3 on fahlman/Kite#19).
+                guard case .skipped = result.ending, !joined.request.covers(request) else { return try reported(result) }
+            }
             // The joined pass has ended, though its caller may not have cleared it yet.
             if active?.task == joined.task { active = nil }
             return try await check(manual: manual, freshContext: freshContext)
