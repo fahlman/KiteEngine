@@ -264,7 +264,8 @@ import KiteEngine
 
         await scheduler.checkNow()
         #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
-        #expect(timers.shown == [.skipped, .completed, .completed])
+        // Without this result, the check below would never reach Cloudflare.
+        try #require(timers.shown == [.skipped, .completed, .completed])
 
         // Cloudflare doesn't answer the next check until its pass is cancelled.
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
