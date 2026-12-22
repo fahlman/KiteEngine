@@ -119,7 +119,8 @@ public enum DDNSError: Error, Codable, Equatable, Sendable {
     case invalidConfiguration(ConfigurationProblem)
     /// A newer version saved the settings or the status, so this one leaves them alone.
     case unsupportedSchema
-    /// The store's folder, or a file in it, couldn't be read or written.
+    /// The store's folder, or a file in it, couldn't be read or written, or the
+    /// settings file is damaged.
     case storage
     /// A check, a token test or a save holds the run lock.
     case busy

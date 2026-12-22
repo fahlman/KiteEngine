@@ -49,10 +49,14 @@ public struct UpdateStatus: Codable, Sendable {
     public var lastSuccessfulCheck: Date?
     /// When the engine last changed a record.
     public var lastUpdate: Date?
-    // What holds the next check back. Each of the three counts only sometimes, so
-    // ask `hold` or `scheduledDelay` rather than reading them.
+    /// When the next check is due. This, `cooldownUntil` and `blockedRevision` each
+    /// count only sometimes, so ask `hold` or `scheduledDelay` what holds a check
+    /// back rather than reading them.
     public var nextDue: Date?
+    /// When the server's limit ends. It counts only sometimes; see `nextDue`.
     public var cooldownUntil: Date?
+    /// The settings that a credential problem blocks. It counts only sometimes; see
+    /// `nextDue`.
     public var blockedRevision: UUID?
     public var summary = Summary.gettingStarted
     public var outcomes: [RecordOutcome] = []

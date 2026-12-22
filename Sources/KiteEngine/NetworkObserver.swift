@@ -64,11 +64,12 @@ public actor NetworkObserver: NetworkEligibility {
             guard current == saved else { throw DDNSError.paused(.awayFromDesignatedNetwork) }
         }
     }
-    /// The network the Mac is on now, to save as `NetworkPolicy.designated`.
+    /// The network the Mac is on now, to save as `NetworkPolicy.designated`. Call it
+    /// once `onChange` has reported the first path: before that, no network is known.
     /// - Parameter types: the kinds of records to update. With AAAA, IPv6 has to use
     ///   the same connection as IPv4.
     /// - Throws: `DDNSError.paused` with the reason if this network can't be told
-    ///   from others, as when it has no IPv4 router.
+    ///   from others, as when it has no IPv4 router, or isn't known yet.
     public func currentBinding(types: Set<RecordType> = [.A, .AAAA]) throws -> NetworkBinding {
         guard let path, path.status == .satisfied, !path.usesInterfaceType(.other),
               let store = SCDynamicStoreCreate(nil, Self.label as CFString, nil, nil) else {
