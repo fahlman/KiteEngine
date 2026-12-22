@@ -10,7 +10,7 @@ let package = Package(
     targets: [
         .target(name: "KiteEngine"),
         // Test-only: the lock test runs it as a second process. It isn't a product.
-        .executableTarget(name: "KiteEngineTestLockHolder"),
+        .executableTarget(name: "KiteEngineTestLockHolder", dependencies: ["KiteEngine"]),
         .testTarget(name: "KiteEngineTests", dependencies: ["KiteEngine"]),
     ],
     swiftLanguageModes: [.v6]
