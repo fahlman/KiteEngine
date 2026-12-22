@@ -186,7 +186,7 @@ The package is one module. Each file owns one area:
 | File | Owns |
 | --- | --- |
 | `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
-| `Status.swift` | The saved status, each record's outcome, and when the next check is due |
+| `Status.swift` | The saved status, each record's outcome, and what holds the next check back, and until when |
 | `SharedStore.swift` | Settings and status in the host's folder, and the cross-process lock that every save needs |
 | `CloudflareClient.swift` | Cloudflare requests: finding the one matching record, which also tests the token, and changing its content |
 | `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |

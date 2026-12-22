@@ -179,6 +179,23 @@ extension PassContext {
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
     }
 
+    /// Times that a later clock saved hold back neither a check nor the wait
+    /// before one. A credential block isn't a time, so it stays.
+    @Test func timesFromALaterClockDontCount() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let configuration = Configuration()
+        var status = UpdateStatus()
+        status.configurationRevision = configuration.revision
+        status.lastCheck = now.addingTimeInterval(86_400)
+        status.nextDue = now.addingTimeInterval(86_700)
+        status.cooldownUntil = now.addingTimeInterval(87_000)
+        #expect(status.hold(configuration: configuration, now: now) == nil)
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+        status.blockedRevision = configuration.revision
+        #expect(status.hold(configuration: configuration, now: now) == .credentialBlock)
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 300)
+    }
+
     /// Codex-F6 on fahlman/Kite#19: a status's due date counts only for the
     /// settings it was checked against. For other settings, or none, the next
     /// check is due now, still after a server limit, and a credential block

@@ -82,6 +82,34 @@ import KiteEngine
         #expect(await pass.services.listedNames.count == first + 2)
     }
 
+    /// The scheduler waits just as long as the coordinator would hold the check
+    /// back: whatever the saved status says, a scheduled check is refused until
+    /// that wait is over, and then runs. Only a credential block outlasts it.
+    @Test(arguments: [nil, -60, 600, 7_200] as [TimeInterval?], [nil, -60, 300, 21_600] as [TimeInterval?])
+    func scheduledWaitMatchesTheDecision(limit: TimeInterval?, due: TimeInterval?) async throws {
+        for (sameSettings, blocked) in [(true, false), (false, false), (true, true), (false, true)] {
+            let pass = try await PassHarness(); defer { pass.remove() }
+            let settings = pass.configuration
+            var status = UpdateStatus()
+            status.lastCheck = pass.now.addingTimeInterval(-3_600)
+            status.configurationRevision = sameSettings ? settings.revision : UUID()
+            status.blockedRevision = blocked ? settings.revision : nil
+            status.cooldownUntil = limit.map { pass.now.addingTimeInterval($0) }
+            status.nextDue = due.map { pass.now.addingTimeInterval($0) }
+            try pass.leave(status)
+            func runs(after wait: TimeInterval) async throws -> Bool {
+                try await pass.coordinator(at: pass.now.addingTimeInterval(wait)).check().ending == .completed
+            }
+
+            let wait = status.scheduledDelay(configuration: settings, now: pass.now)
+            #expect(try await runs(after: 0) == (wait == 1), "\(status)")
+            if wait > 1 {
+                #expect(try await !runs(after: wait - 1), "\(status)")
+                #expect(try await runs(after: wait) == !blocked, "\(status)")
+            }
+        }
+    }
+
     /// A Mac whose clock was ahead checks again as soon as the clock is right,
     /// not when it reaches the times saved while it was ahead.
     @Test(arguments: [false, true]) func clockSetBackDoesNotStopChecks(limited: Bool) async throws {

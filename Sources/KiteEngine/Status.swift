@@ -49,44 +49,53 @@ public struct UpdateStatus: Codable, Sendable {
     public var outcomes: [RecordOutcome] = []
     public init() {}
 
-    /// Drops the saved due date and server limit if the Mac's clock has been set
-    /// back since the last check. They were saved by the later clock, so they'd
-    /// hold checks back until the clock reached them again, however long that is.
-    mutating func dropTimesFromLaterClock(now: Date) {
-        guard let lastCheck, lastCheck > now else { return }
-        nextDue = nil; cooldownUntil = nil
+    /// What holds a check back.
+    public enum Hold: Equatable, Sendable {
+        /// The server's limit. It holds every check back, and a token test.
+        case serverLimit(until: Date)
+        /// Cloudflare refused these settings' token, or it's missing, or they
+        /// can't be used. Waiting won't change that, but an edit or a manual check may.
+        case credentialBlock
+        /// These settings were checked, and their next check isn't due.
+        case notDue(until: Date)
     }
-
-    /// When the server's saved limit ends, if it still holds requests back.
-    func serverLimit(now: Date) -> Date? {
-        guard let cooldownUntil, cooldownUntil > now else { return nil }
-        return cooldownUntil
+    /// What holds back a check of `configuration` at `now`, or nil if it may run.
+    /// This is the one place that decides it: the coordinator asks it before each
+    /// pass, and `scheduledDelay` how long to wait.
+    /// - Parameters:
+    ///   - manual: the user asked for the check, so only the server's limit holds it.
+    ///   - fresh: the network changed, so the check needn't be due.
+    public func hold(configuration: Configuration, manual: Bool = false, fresh: Bool = false, now: Date = Date()) -> Hold? {
+        // If the Mac's clock has been set back since the last check, the later
+        // clock saved these times. They'd hold checks back until the clock reached
+        // them again, however long that is, so they don't count.
+        let timesCount = lastCheck.map { $0 <= now } ?? true
+        if timesCount, let cooldownUntil, cooldownUntil > now { return .serverLimit(until: cooldownUntil) }
+        if manual { return nil }
+        if blockedRevision == configuration.revision { return .credentialBlock }
+        // A due date counts only for the settings it was set for. Others are due
+        // now (Codex-F6 on fahlman/Kite#19).
+        if !fresh, timesCount, configurationRevision == configuration.revision, let nextDue, nextDue > now {
+            return .notDue(until: nextDue)
+        }
+        return nil
+    }
+    /// The wait before the next scheduled check of `configuration`: until nothing
+    /// holds it back. Nothing ends a credential block by itself, so then it's an
+    /// ordinary interval, which keeps the scheduler from polling.
+    public func scheduledDelay(configuration: Configuration, now: Date = Date()) -> TimeInterval {
+        var time = now
+        while let held = hold(configuration: configuration, now: time) {
+            switch held {
+            case .serverLimit(let until), .notDue(let until): time = until
+            case .credentialBlock: return max(Double(configuration.updateIntervalSeconds), time.timeIntervalSince(now))
+            }
+        }
+        return max(1, time.timeIntervalSince(now))
     }
     /// Keeps the limit the server just set. No check is due before it ends.
     mutating func limit(until: Date) {
         cooldownUntil = until; nextDue = max(nextDue ?? until, until)
-    }
-
-    /// The wait before the next scheduled check of `configuration`, as the
-    /// coordinator would allow it: after any server limit, and for a status
-    /// checked against these settings, after its due date.
-    public func scheduledDelay(configuration: Configuration, now: Date = Date()) -> TimeInterval {
-        let interval = Double(configuration.updateIntervalSeconds)
-        let due: Date
-        if blockedRevision == configuration.revision {
-            // A credential/configuration failure waits for an edit or manual check.
-            // Its old due date must not turn the scheduler into a tight polling loop.
-            due = now.addingTimeInterval(interval)
-        } else if configurationRevision == configuration.revision {
-            due = nextDue ?? now.addingTimeInterval(interval)
-        } else {
-            // This status was checked against other settings, or none, so its due
-            // date isn't theirs. The coordinator skips a check as not due only for
-            // the settings it was checked against, so these are due now (Codex-F6
-            // on fahlman/Kite#19).
-            due = now
-        }
-        return max(1, max(due, cooldownUntil ?? .distantPast).timeIntervalSince(now))
     }
 
     /// Adds a write that a pass still running has confirmed. The rest goes on
