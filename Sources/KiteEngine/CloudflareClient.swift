@@ -100,9 +100,11 @@ struct CloudflareClient: Sendable {
         throw DDNSError.timeout
     }
 
+    /// A name that isn't a DNS name isn't the record's either. That's Cloudflare's
+    /// answer, not a problem with the settings.
     private func validateIdentity(_ record: CloudflareRecord, config: RecordConfiguration, recordID: String? = nil) throws {
         guard record.id.count == 32, record.id.allSatisfy({ $0.isHexDigit && $0.isASCII }),
-              try DNSName.normalize(record.name) == config.name, record.type == config.type.rawValue,
+              (try? DNSName.normalize(record.name)) == config.name, record.type == config.type.rawValue,
               recordID == nil || recordID == record.id else { throw DDNSError.identityChanged }
     }
     /// Only Cloudflare's own answer says that it rejected the token, so this

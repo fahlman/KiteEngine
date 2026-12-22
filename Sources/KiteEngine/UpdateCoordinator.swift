@@ -61,10 +61,13 @@ public struct PassResult: Sendable {
     }
     /// How a pass that ran ended.
     init(ran status: UpdateStatus, configuration: Configuration) {
-        let ending: Ending = switch status.summary {
-        case .stopped(.rateLimited(let until)): .rateLimited(until: until)
-        case .stopped(.networkChanged), .stopped(.cancelled), .stopped(.timeout): .interrupted
-        default: .completed
+        var ending = Ending.completed
+        if case .stopped(let reason) = status.summary {
+            switch reason.effect {
+            case .limitsRequests(let until): ending = .rateLimited(until: until)
+            case .interruptsPass: ending = .interrupted
+            case .failsRecord, .refusesZone, .stopsPass, .blocksSettings: break
+            }
         }
         self.init(ending, status: status, configuration: configuration)
     }
@@ -73,6 +76,51 @@ public struct PassResult: Sendable {
     /// allow it for the configuration this check read.
     public func scheduledDelay(now: Date = Date()) -> TimeInterval {
         status.scheduledDelay(configuration: configuration, now: now)
+    }
+}
+
+extension DDNSError {
+    /// What a reason means for the pass that meets it.
+    enum Effect: Equatable {
+        /// It fails the record, or the address, it was met on. The pass goes on.
+        case failsRecord
+        /// The token is refused in the record's zone, so that zone's records fail.
+        /// Once every zone has refused it, it blocks the settings.
+        case refusesZone
+        /// Every record would meet it, so the pass stops there. Another pass soon
+        /// wouldn't help, but one at the next due date might.
+        case stopsPass
+        /// It stops the pass, and scheduled checks wait for an edit or a manual check.
+        case blocksSettings
+        /// It stops the pass, and no request may be sent until `until`.
+        case limitsRequests(until: Date)
+        /// It stops the pass before it could finish on the network it started on,
+        /// so a network change stays pending.
+        case interruptsPass
+    }
+    /// The one place that decides it. There's no `default`, so whoever adds a
+    /// reason has to choose.
+    var effect: Effect {
+        switch self {
+        case .invalidAddress, .invalidResponse, .http, .connection, .unexpected: .failsRecord
+        case .recordMissing, .tooManyRecords, .identityChanged: .failsRecord
+        case .authentication: .refusesZone
+        case .missingToken, .invalidConfiguration: .blocksSettings
+        case .rateLimited(let until): .limitsRequests(until: until)
+        case .networkChanged, .timeout, .cancelled: .interruptsPass
+        case .paused: .stopsPass
+        // A locked Keychain opens again without an edit, and a check that finds it
+        // locked sends nothing.
+        case .keychain: .stopsPass
+        case .storage, .unsupportedSchema, .busy, .helperUnavailable: .stopsPass
+        }
+    }
+    /// The reason a request failed. Cancelling the task that sent it ends it with
+    /// the transport's own error, `URLError.cancelled` from URLSession. That isn't
+    /// a failed connection, so this throws `CancellationError` instead.
+    static func reason(for error: any Error) throws -> Self {
+        if !(error is DDNSError) { try Task.checkCancellation() }
+        return DDNSError(error)
     }
 }
 
@@ -198,13 +246,12 @@ public actor UpdateCoordinator {
         do {
             for record in config.records { try await client.checkRecordAccess(record, context: context) }
         } catch {
-            if case .rateLimited(let until) = error as? DDNSError {
+            let reason = try DDNSError.reason(for: error)
+            if case .limitsRequests(let until) = reason.effect {
                 status.limit(until: until)
                 try locked.save(status)
             }
-            // A cancelled request ends with the transport's own error.
-            try Task.checkCancellation()
-            throw error
+            throw reason
         }
         return config.records.count
     }
@@ -250,11 +297,11 @@ public actor UpdateCoordinator {
             var addresses: [RecordType: Result<IPAddress, DDNSError>] = [:]
             for type in RecordType.allCases where types.contains(type) {
                 do { addresses[type] = .success(try await discovery.address(for: type, context: context)) }
-                catch let error as DDNSError {
-                    if case .rateLimited = error { throw error }
-                    addresses[type] = .failure(error)
-                } catch is CancellationError { throw CancellationError() }
-                catch { addresses[type] = .failure(DDNSError(error)) }
+                catch {
+                    let reason = try DDNSError.reason(for: error)
+                    guard reason.effect == .failsRecord else { throw reason }
+                    addresses[type] = .failure(reason)
+                }
             }
             // A token can work in one zone and not in another, so a refusal ends
             // the work in its zone, and the pass only once every zone refused.
@@ -283,21 +330,16 @@ public actor UpdateCoordinator {
                         saved.confirm(outcome, at: updated)
                         try? locked.save(saved)
                     }
-                } catch let error as DDNSError {
-                    status.outcomes.append(RecordOutcome(id: record.id, result: .failed(error)))
-                    switch error {
-                    case .rateLimited, .networkChanged, .paused, .timeout: throw error
-                    case .authentication:
-                        refusedZones.insert(record.zoneID)
-                        if refusedZones == zones { throw error }
-                    default: break
-                    }
                 } catch {
-                    // Cancelling the pass ends its request with the transport's own
-                    // error, `URLError.cancelled` from URLSession. That stops the
-                    // pass; it isn't this record's failure.
-                    try Task.checkCancellation()
-                    status.outcomes.append(RecordOutcome(id: record.id, result: .failed(DDNSError(error))))
+                    let reason = try DDNSError.reason(for: error)
+                    status.outcomes.append(RecordOutcome(id: record.id, result: .failed(reason)))
+                    switch reason.effect {
+                    case .failsRecord: break
+                    case .refusesZone:
+                        refusedZones.insert(record.zoneID)
+                        if refusedZones == zones { throw reason }
+                    case .stopsPass, .blocksSettings, .limitsRequests, .interruptsPass: throw reason
+                    }
                 }
             }
             let failed = status.outcomes.filter { $0.kind == .failed }.count
@@ -313,12 +355,10 @@ public actor UpdateCoordinator {
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
                 RecordOutcome(id: $0.id, result: .notCompleted(reason))
             }
-            if case .rateLimited(let until) = reason { status.limit(until: until) }
-            switch reason {
-            // Not `.keychain`: a locked Keychain opens again without an edit, and
-            // the next check that finds it locked sends nothing.
-            case .authentication, .missingToken, .invalidConfiguration: status.blockedRevision = config.revision
-            default: break
+            switch reason.effect {
+            case .limitsRequests(let until): status.limit(until: until)
+            case .refusesZone, .blocksSettings: status.blockedRevision = config.revision
+            case .failsRecord, .stopsPass, .interruptsPass: break
             }
         }
         try locked.save(status)

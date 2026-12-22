@@ -312,6 +312,7 @@ extension PassContext {
     /// the configured record.
     @Test(arguments: [
         wireRecord("8.8.8.8", name: "other.example.com"),
+        wireRecord("8.8.8.8", name: "not a name"),
         wireRecord("8.8.8.8", id: "../zones"),
         wireRecord("8.8.8.8").replacing("\"type\":\"A\"", with: "\"type\":\"CNAME\"")])
     func anotherRecordIsNeverWritten(listed: String) async throws {
@@ -412,6 +413,23 @@ extension PassContext {
 // `PassResult(ran:)` is internal, so its test lives here rather than with the
 // coordinator's tests, which use only the public interface.
 @Suite struct PassResultTests {
+    /// The whole table of what each reason does to a pass. A new reason needs a row.
+    @Test func eachReasonHasItsEffect() {
+        let until = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let table: [(DDNSError.Effect, [DDNSError])] = [
+            (.failsRecord, [.invalidAddress, .invalidResponse, .http(500), .connection, .unexpected,
+                            .recordMissing, .tooManyRecords, .identityChanged]),
+            (.refusesZone, [.authentication]),
+            (.blocksSettings, [.missingToken, .invalidConfiguration(.tokenFormat)]),
+            (.limitsRequests(until: until), [.rateLimited(until)]),
+            (.interruptsPass, [.networkChanged, .timeout, .cancelled]),
+            (.stopsPass, [.paused(.sleeping), .keychain(-25_308), .storage, .unsupportedSchema, .busy, .helperUnavailable]),
+        ]
+        for (effect, reasons) in table {
+            for reason in reasons { #expect(reason.effect == effect, "\(reason)") }
+        }
+    }
+
     /// Codex-O2 on fahlman/Kite#19: how a pass that ran ended decides its
     /// result. One that stopped before it finished on its network, a timeout
     /// included, is interrupted, so it settles no network change.
