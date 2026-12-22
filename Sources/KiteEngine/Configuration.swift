@@ -160,7 +160,9 @@ public enum DDNSError: Error, Codable, Equatable, Sendable {
 
 /// Why settings can't be saved or used.
 public enum ConfigurationProblem: String, Codable, Sendable {
-    case zoneID, dnsName, fullDNSName, limits, duplicateRecord, noNetworkChosen, tokenFormat
+    case zoneID, dnsName, fullDNSName, limits, duplicateRecord, noNetworkChosen
+    /// For a host that checks a token's form before it saves it. The engine never uses it.
+    case tokenFormat
 }
 
 /// Why updates are paused on the current connection.

@@ -76,6 +76,10 @@ public final class CheckScheduler {
     /// and the scheduler tells it which are manual or fresh, learns how each pass
     /// ended, and stops the running one when a newer request needs that. The other
     /// parameters are those of the initializer below.
+    ///
+    /// A check that throws, such as one that can't read the settings, reaches only
+    /// `delay`, as nil. A host that shows such a problem uses the initializer below
+    /// and catches the error in its own `check`.
     public convenience init(coordinator: UpdateCoordinator, delay: @escaping Delay,
                             onResult: @escaping OnResult = { _ in },
                             minimumDelay: TimeInterval = 1,

@@ -128,12 +128,13 @@ public actor UpdateCoordinator {
     /// What a pass uses from outside the shared rules, so hosts and tests can
     /// replace each part. The host supplies the token; the engine stores none.
     public struct Dependencies: Sendable {
-        /// Reads the API token at the start of each pass. If none is saved, throw
+        /// Reads the API token for each pass and token test. If none is saved, throw
         /// `DDNSError.missingToken`: scheduled checks then wait for an edit or a
         /// manual check. If the Keychain can't be read now, throw
         /// `DDNSError.keychain` with its status: the next due check tries again.
         public var token: @Sendable () throws -> String
-        /// Makes the transport for one pass; address discovery and Cloudflare share it.
+        /// Makes the transport for one pass or token test. In a pass, address
+        /// discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
         public var now: @Sendable () -> Date
         /// How long a pass or a token test may run. Only tests shorten it.
@@ -187,6 +188,10 @@ public actor UpdateCoordinator {
     ///     the next check isn't due yet.
     ///   - freshContext: the network changed, so it runs even if the next check
     ///     isn't due yet.
+    /// - Throws: `DDNSError.busy` while a save, a token test or another process
+    ///   holds the run lock, why the settings or the status couldn't be read or
+    ///   saved, or `CancellationError` if the caller was cancelled before this
+    ///   began. What stops a pass isn't thrown: the result's status says it.
     public func check(manual: Bool = false, freshContext: Bool = false) async throws -> PassResult {
         // A caller cancelled before it got here, such as a check its scheduler
         // has replaced, starts nothing, so no pass begins after `cancel` returned.
@@ -230,7 +235,8 @@ public actor UpdateCoordinator {
     ///   nothing, so 0 says nothing about the token.
     /// - Throws: `DDNSError.authentication` if Cloudflare rejects the token or its
     ///   access to a record's zone, `.rateLimited` while a server limit lasts,
-    ///   `.busy` while a pass runs, or the first other problem.
+    ///   `.busy` while a pass runs, `CancellationError` if cancelled, or the first
+    ///   other problem.
     public func testToken() async throws -> Int {
         try await store.withLock { try await readEveryRecord(in: $0) }
     }

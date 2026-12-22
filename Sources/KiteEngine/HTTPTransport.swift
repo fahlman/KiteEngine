@@ -9,7 +9,16 @@ public struct HTTPResponse: Sendable {
     }
 }
 
+/// Sends the engine's web requests. `SystemHTTPTransport` does it unless the host
+/// gives `UpdateCoordinator.Dependencies` another, as the tests do.
 public protocol HTTPTransport: Sendable {
+    /// Sends one request, once, and returns the answer whatever its status: the
+    /// engine reads error statuses and `Retry-After` itself. Return a redirect as it
+    /// is, and never follow it, because the request can carry the API token.
+    /// - Parameter limit: the most bytes a good answer may have.
+    /// - Throws: `URLError` if the connection fails, since the engine tries again
+    ///   only after some of its codes, or `DDNSError.invalidResponse` if a good
+    ///   answer is longer than `limit`.
     func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse
 }
 

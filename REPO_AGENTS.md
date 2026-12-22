@@ -198,10 +198,12 @@ The package is one module. Each file owns one area:
 - The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
   app lifecycle, or any host's identity, App Group, Keychain group or XPC
   service.
-- **Tests:** `UpdateCoordinatorTests.swift`, `CheckSchedulerTests.swift`, and the
-  setup they share in `SchedulerHarness.swift` and `Fixtures.swift`, import
-  `KiteEngine` plainly, so the compiler limits them to the public interface.
-  The other tests use `@testable import` because they check internal parts.
+- **Tests:** most files, such as `UpdateCoordinatorTests.swift` and
+  `CheckSchedulerTests.swift`, with the setup they share in
+  `SchedulerHarness.swift` and `Fixtures.swift`, import `KiteEngine` plainly, so
+  the compiler limits them to the public interface. The files that check internal
+  parts, such as `CoreTests.swift` and `RouterIdentityTests.swift`, use
+  `@testable import`.
 - **Packages:** none.
 
 ## Tools
