@@ -211,7 +211,9 @@ The example keeps the engine's rules for your app:
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until
-`setSleeping(false)` after the Mac wakes.
+`setSleeping(false)` after the Mac wakes. Make the two calls in order: a task for
+each doesn't keep it, and if the one for waking came first, checks would send
+nothing until the Mac had slept and woken again.
 
 ## Status
 
