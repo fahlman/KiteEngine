@@ -1,24 +1,20 @@
 # KiteEngine — Project Profile
 
-## Status and owning documents
+Read `AGENTS.md` for the installed shared rules and their linked workflow
+guides. `CLAUDE.md` points to the same entry point.
 
-Active. The engine's code moved here from Kite's `KiteCore` (fahlman/Kite at
-`23200655c2e9b5ecd8247c0709bd737f4c23fe26`) in
-[fahlman/KiteEngine#1](https://github.com/fahlman/KiteEngine/issues/1), which
-[fahlman/Kite#14](https://github.com/fahlman/Kite/issues/14) coordinates.
-
-- Read `AGENTS.md` for the installed shared rules and their linked workflow
-  guides. `CLAUDE.md` points to the same entry point.
-- Ryan approved creating this repository on 2026-12-09, when he asked to "Plan
-  and execute the split" and chose the name KiteEngine. Ownership, evidence and
-  handoffs are recorded in fahlman/KiteEngine#1 and fahlman/Kite#14.
-
-## Purpose, scope, and identity
+## Purpose
 
 KiteEngine is the Cloudflare dynamic DNS engine behind Kite, packaged so other
 Mac apps can use it without Kite's menu bar app. Ryan's reason for the split is
 that someone may dislike Kite's menu-bar-only design but want the engine.
 
+- **Status:** active. The engine's code moved here from Kite's `KiteCore`
+  (fahlman/Kite at `23200655c2e9b5ecd8247c0709bd737f4c23fe26`) in
+  [fahlman/KiteEngine#1](https://github.com/fahlman/KiteEngine/issues/1), which
+  [fahlman/Kite#14](https://github.com/fahlman/Kite/issues/14) coordinates.
+  Ownership, evidence and handoffs are recorded in those two issues.
+- **Owner:** Ryan Fahlsing.
 - **Kind:** a library. It is a standalone Swift package with `Package.swift` at
   the repository root, and it builds no app, so it has no Xcode project.
 - **Names:** repository and package `KiteEngine`, on GitHub as
@@ -38,52 +34,12 @@ that someone may dislike Kite's menu-bar-only design but want the engine.
   the user interface, and any background process. The engine stores no
   credentials and depends on no app identity, App Group, Keychain group or XPC
   service.
-- **Product rules:** Kite's `PLAN.md` and `REPO_AGENTS.md` in fahlman/Kite own
-  the update behavior and its safeguards. Change them together with this
-  package's behavior.
-- **Licensing:** MIT, in `LICENSE`, with "Copyright (c) 2026 Ryan Fahlsing".
-  Ryan chose the MIT license for KiteEngine and approved publishing it on GitHub
-  ([decision](https://github.com/fahlman/KiteEngine/issues/1#issuecomment-7663246975)).
-  It became public on 2026-12-13, with the steps recorded in
-  [fahlman/KiteEngine#3](https://github.com/fahlman/KiteEngine/issues/3). The
-  Kite app's code became public under the MIT license too, on 2026-12-14
-  ([fahlman/Kite#20](https://github.com/fahlman/Kite/issues/20)). Any other
-  licensing or publishing change, such as another license or a release, still
-  needs Ryan's decision first.
 - **Users:** Kite, which pins an exact reviewed commit of this package.
-- **Dependencies:** none.
+- **Key documents:** `README.md` says how an app uses the package.
+  `Docs/Releasing.md` holds the release steps. Kite's documents own the update
+  behavior, as [Project rules](#project-rules) says.
 
-## Structure
-
-The package is one module. Each file owns one area:
-
-| File | Owns |
-| --- | --- |
-| `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
-| `Status.swift` | The saved status, each record's outcome, and when the next check is due |
-| `SharedStore.swift` | Saving settings and status in the host's folder, and the cross-process lock |
-| `CloudflareClient.swift` | Cloudflare requests: the token check, finding the one matching record, and changing its content |
-| `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |
-| `IPAddress.swift` | Which addresses count as public |
-| `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
-| `UpdateCoordinator.swift` | Running one pass at a time, deciding each record's update, and reporting how each pass ended, with the settings it read (`PassResult`) |
-| `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's and the helper's waits between checks |
-
-- The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
-  app lifecycle, or any host's identity, App Group, Keychain group or XPC
-  service.
-- **Saved formats:** settings (`Configuration.plist`, schema 1) and status
-  (`Status.plist`, schema 2) are binary property lists that installed copies of
-  Kite already hold. Change them only with a new schema version and a migration
-  that Kite's plan approves.
-- **Public interface:** Kite uses only the public interface. When you change it
-  on purpose, say so in the PR and update Kite in step.
-- **Tests:** `UpdateCoordinatorTests.swift`, `CheckSchedulerTests.swift` and
-  `Fixtures.swift` import `KiteEngine` plainly, so the compiler limits them to
-  the public interface. The other tests use `@testable import` because they
-  check internal parts.
-
-## Platform and toolchain
+## Toolchain
 
 Checked on 2026-12-16 on Apple's and Swift's release pages:
 - Apple's [Xcode requirements](https://developer.apple.com/xcode/system-requirements/)
@@ -111,7 +67,7 @@ check the package with Kite's compiler. Don't select a toolchain with
 `-toolchain` or `TOOLCHAINS`. A compiler upgrade comes with a newer stable
 Xcode, together with Kite.
 
-## Build, test, and release commands
+## Commands
 
 Run these from the repository root. `swift` must be `/usr/bin/swift`, which runs
 the Xcode chosen with `xcode-select`: `swift --version` must report
@@ -125,26 +81,27 @@ the Xcode chosen with `xcode-select`: `swift --version` must report
 
 `swift test` builds everything it needs first, including the test tool.
 
-- **Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
-  macOS 27.3 and Xcode 27.3, so the local commands are required.
-- **Release:** an annotated version tag, made only as [Releasing](#releasing)
-  says. Each release needs Ryan's approval.
+### Release commands
 
-**Tools.** Where each tool these commands need lives, and how to get it back if
-it goes missing:
+Read [Docs/Releasing.md](Docs/Releasing.md) before any release work. Its steps
+say when each command runs and what to do if one fails. Each release needs
+Ryan's approval, as [Releases](#releases) says.
 
-| Tool | Where it is | If it goes missing |
-| --- | --- | --- |
-| Xcode, the version recorded above | `/Applications/Xcode.app`, selected with `xcode-select`: `xcode-select -p` prints `/Applications/Xcode.app/Contents/Developer` | Ryan reinstalls that version from the Mac App Store or Apple's developer downloads, opens it once to finish its setup, then selects it with `sudo xcode-select -s /Applications/Xcode.app`. These steps need his Apple Account and password. |
-| `swift` and `git` | `/usr/bin/swift` and `/usr/bin/git`, which are part of macOS and run the selected Xcode's Swift and Git | Restore Xcode, as above. |
-| `gh`, for the release steps | `/opt/local/bin/gh`, installed with MacPorts | Ryan reinstalls it with `sudo port install gh` and signs in with `gh auth login`. |
+| Purpose | Command |
+| --- | --- |
+| Check that the commit is on `main` (step 1) | `git fetch origin`, then `git merge-base --is-ancestor <commit> origin/main` |
+| Read a local tag whose push failed (step 4) | `git cat-file -p refs/tags/<version>` |
+| Read the published tag (step 5) | `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` |
+| Resolve the published version in a scratch package (step 5) | `swift package resolve` |
 
-Before builds and tests, reread the shared reservation list,
-[fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
-and check for automatic jobs. Record every attempt, with its exact revision, in
-its issue or PR.
+Step 4's commands tag the commit and push only its tag:
 
-## Choosing the checks
+```sh
+git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>" &&
+  git push --signed=false --no-follow-tags origin refs/tags/<version>:refs/tags/<version>
+```
+
+## Checks
 
 Ryan asked on 2026-12-16 for testing in proportion to each change. Run the
 smallest set of checks that would catch a mistake in the change, as section 4
@@ -209,12 +166,56 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
   there. Version numbers and prose in the README aren't code, so they need only
   the documentation check.
 
+**Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
+macOS 27.3 and Xcode 27.3, so the local commands are required.
+
+Before builds and tests, reread the shared reservation list,
+[fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
+and check for automatic jobs. Record every attempt, with its exact revision, in
+its issue or PR.
+
 **Load on the shared Mac.** Every check here is light. None measures speed, so
 none needs the Mac to itself, and each takes seconds to a few minutes. They
 still follow the shared reservation list above, so none runs during someone
 else's active reservation.
 
-## Releasing
+## Modules
+
+The package is one module. Each file owns one area:
+
+| File | Owns |
+| --- | --- |
+| `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
+| `Status.swift` | The saved status, each record's outcome, and when the next check is due |
+| `SharedStore.swift` | Saving settings and status in the host's folder, and the cross-process lock |
+| `CloudflareClient.swift` | Cloudflare requests: the token check, finding the one matching record, and changing its content |
+| `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |
+| `IPAddress.swift` | Which addresses count as public |
+| `NetworkObserver.swift` | Whether the network allows a pass: sleep, connection, and the designated network's router |
+| `UpdateCoordinator.swift` | Running one pass at a time, deciding each record's update, and reporting how each pass ended, with the settings it read (`PassResult`) |
+| `CheckScheduler.swift` | When a host's checks run: keeping a network change pending until a pass on the new network completes, retries and server back-off, and the app's and the helper's waits between checks |
+
+- The engine uses only Apple's frameworks. It must not depend on SwiftUI, an
+  app lifecycle, or any host's identity, App Group, Keychain group or XPC
+  service.
+- **Tests:** `UpdateCoordinatorTests.swift`, `CheckSchedulerTests.swift` and
+  `Fixtures.swift` import `KiteEngine` plainly, so the compiler limits them to
+  the public interface. The other tests use `@testable import` because they
+  check internal parts.
+- **Packages:** none.
+
+## Tools
+
+Where each tool the commands above need lives, and how to get it back if it goes
+missing:
+
+| Tool | Where it is | If it goes missing |
+| --- | --- | --- |
+| Xcode, the version recorded above | `/Applications/Xcode.app`, selected with `xcode-select`: `xcode-select -p` prints `/Applications/Xcode.app/Contents/Developer` | Ryan reinstalls that version from the Mac App Store or Apple's developer downloads, opens it once to finish its setup, then selects it with `sudo xcode-select -s /Applications/Xcode.app`. These steps need his Apple Account and password. |
+| `swift` and `git` | `/usr/bin/swift` and `/usr/bin/git`, which are part of macOS and run the selected Xcode's Swift and Git | Restore Xcode, as above. |
+| `gh`, for the release steps | `/opt/local/bin/gh`, installed with MacPorts | Ryan reinstalls it with `sudo port install gh` and signs in with `gh auth login`. |
+
+## Releases
 
 A KiteEngine release is an annotated version tag on a commit of `main`. It has
 no GitHub release, download or signing of its own, because KiteEngine is
@@ -247,36 +248,29 @@ the commit that Kite's release pins.
   switch recorded here before it's added. Adding one is release work, so it
   needs Ryan's task.
 
-The release's owner takes these steps in order, recording each on the release's
-issue:
+**Steps:** read [Docs/Releasing.md](Docs/Releasing.md) before any release work.
+The release's owner follows its six steps, from finding the commit to recording
+the published tag.
 
-1. **Find the commit.** It's the KiteEngine revision that Kite's release builds
-   against: the `revision` under KiteEngine's package `requirement` in Kite's
-   `Kite.xcodeproj/project.pbxproj`, on Kite's `main` or on the approved head of
-   the Kite pull request that sets it. After `git fetch origin`,
-   `git merge-base --is-ancestor <commit> origin/main` must succeed.
-2. **Run the release checks** from [Choosing the checks](#choosing-the-checks)
-   on that commit, as one light run.
-3. **Ask Ryan** through the coordinator, naming the version and the commit.
-4. **Tag that commit and push only its tag:**
+## Project rules
 
-   ```sh
-   git tag --no-sign -a <version> <commit> -m "[Claude] KiteEngine <version>" &&
-     git push --signed=false --no-follow-tags origin refs/tags/<version>:refs/tags/<version>
-   ```
-
-   Stop if either command fails, including because the tag already exists here,
-   and record it on the release's issue. Never replace or delete that tag. If
-   only the push failed, run the push alone again, once
-   `git cat-file -p refs/tags/<version>` shows the approved commit and this
-   message.
-
-5. **Show that it's published.**
-   `git ls-remote origin refs/tags/<version> 'refs/tags/<version>^{}'` must
-   print the tag, and on its `^{}` line, the commit. Then, as one light run, a
-   scratch package outside the checkout that depends on
-   `.package(url: "https://github.com/fahlman/KiteEngine.git", exact: "<version>")`
-   must resolve it with `swift package resolve`, and its `Package.resolved` must
-   show that version at that commit.
-6. **Record** the version, tag, commit, checks and toolchain on the release's
-   issue, and tell the coordinator that Kite's release can use it.
+- **Creation:** Ryan approved creating this repository on 2026-12-09, when he
+  asked to "Plan and execute the split" and chose the name KiteEngine.
+- **Product rules:** Kite's `PLAN.md` and `REPO_AGENTS.md` in fahlman/Kite own
+  the update behavior and its safeguards. Change them together with this
+  package's behavior.
+- **Saved formats:** settings (`Configuration.plist`, schema 1) and status
+  (`Status.plist`, schema 2) are binary property lists that installed copies of
+  Kite already hold. Change them only with a new schema version and a migration
+  that Kite's plan approves.
+- **Public interface:** Kite uses only the public interface. When you change it
+  on purpose, say so in the PR and update Kite in step.
+- **Licensing:** MIT, in `LICENSE`, with "Copyright (c) 2026 Ryan Fahlsing".
+  Ryan chose the MIT license for KiteEngine and approved publishing it on GitHub
+  ([decision](https://github.com/fahlman/KiteEngine/issues/1#issuecomment-7663246975)).
+  It became public on 2026-12-13, with the steps recorded in
+  [fahlman/KiteEngine#3](https://github.com/fahlman/KiteEngine/issues/3). The
+  Kite app's code became public under the MIT license too, on 2026-12-14
+  ([fahlman/Kite#20](https://github.com/fahlman/Kite/issues/20)). Any other
+  licensing or publishing change, such as another license or a release, still
+  needs Ryan's decision first.
