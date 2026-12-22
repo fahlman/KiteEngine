@@ -42,6 +42,8 @@ public actor NetworkObserver: NetworkEligibility {
         self.path = path; generation = UUID()
         await onChange?()
     }
+    /// Call it with true when the Mac is about to sleep, and with false once it
+    /// wakes. Either one stops the running pass, and checks in between send nothing.
     public func setSleeping(_ value: Bool) async {
         sleeping = value; generation = UUID()
         await onChange?()
@@ -62,6 +64,11 @@ public actor NetworkObserver: NetworkEligibility {
             guard current == saved else { throw DDNSError.paused(.awayFromDesignatedNetwork) }
         }
     }
+    /// The network the Mac is on now, to save as `NetworkPolicy.designated`.
+    /// - Parameter types: the kinds of records to update. With AAAA, IPv6 has to use
+    ///   the same connection as IPv4.
+    /// - Throws: `DDNSError.paused` with the reason if this network can't be told
+    ///   from others, as when it has no IPv4 router.
     public func currentBinding(types: Set<RecordType> = [.A, .AAAA]) throws -> NetworkBinding {
         guard let path, path.status == .satisfied, !path.usesInterfaceType(.other),
               let store = SCDynamicStoreCreate(nil, Self.label as CFString, nil, nil) else {

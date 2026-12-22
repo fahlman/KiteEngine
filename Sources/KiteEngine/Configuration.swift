@@ -4,12 +4,18 @@ public enum RecordType: String, Codable, CaseIterable, Sendable { case A, AAAA }
 
 public struct RecordConfiguration: Codable, Identifiable, Equatable, Sendable {
     public var id = UUID()
+    /// Cloudflare's ID for the record's zone: 32 hexadecimal digits.
     public var zoneID = ""
+    /// The record's full name, such as `home.example.com`. The record must exist
+    /// already, because the engine creates none.
     public var name = ""
     public var type: RecordType = .A
+    /// Whether checks look at this record. A token test reads it either way.
     public var enabled = true
     public init() {}
 
+    /// This record as it would be saved, with its name normalized, or the reason
+    /// it can't be. Saving does this itself; call it to show a problem sooner.
     public func validated() throws -> Self {
         var result = self
         result.zoneID = zoneID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -22,6 +28,8 @@ public struct RecordConfiguration: Codable, Identifiable, Equatable, Sendable {
 }
 
 public enum DNSName {
+    /// A full host name in the form the engine saves and compares: lowercase, with
+    /// IDNA applied and no final dot.
     public static func normalize(_ input: String) throws -> String {
         var name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.hasSuffix(".") { name.removeLast() }
@@ -56,7 +64,10 @@ public struct NetworkBinding: Codable, Equatable, Sendable {
 }
 
 public enum NetworkPolicy: Codable, Equatable, Sendable {
+    /// Checks run on any connection.
     case followCurrent
+    /// Checks run only on this network. `NetworkObserver.currentBinding()` gives
+    /// the one the Mac is on.
     case designated(NetworkBinding)
 }
 
@@ -66,13 +77,20 @@ public struct Configuration: Codable, Equatable, Sendable {
     public var schemaVersion = 1
     /// Names these settings as they were saved. Each save gives them a new one.
     public internal(set) var revision = UUID()
+    /// How long after a check the next one is due, from a minute to a day.
     public var updateIntervalSeconds = 300
+    /// Whether a coordinator with the `helper` role may check. The `app` role
+    /// ignores it.
     public var backgroundUpdatesRequested = false
     public var networkPolicy: NetworkPolicy = .followCurrent
+    /// Whether checks only report what they would change, as `.preview`.
     public var dryRun = false
+    /// At most 100, and no record twice.
     public var records: [RecordConfiguration] = []
     public init() {}
 
+    /// These settings as they would be saved, or the reason they can't be. Saving
+    /// does this itself; call it to show a problem sooner.
     public func validated() throws -> Self {
         guard schemaVersion == 1 else { throw DDNSError.unsupportedSchema }
         guard (60...Int(Self.longestInterval)).contains(updateIntervalSeconds), records.count <= 100 else {
@@ -98,9 +116,29 @@ public struct Configuration: Codable, Equatable, Sendable {
 // Catalog, and Kite's background helper has no text at all.
 
 public enum DDNSError: Error, Codable, Equatable, Sendable {
-    case invalidConfiguration(ConfigurationProblem), unsupportedSchema, storage, busy, missingToken, keychain(Int32)
-    case invalidAddress, invalidResponse, tooManyRecords, recordMissing, identityChanged, authentication
-    case http(Int), rateLimited(Date), networkChanged, paused(PauseReason), timeout, helperUnavailable
+    case invalidConfiguration(ConfigurationProblem)
+    /// A newer version saved the settings or the status, so this one leaves them alone.
+    case unsupportedSchema
+    /// The store's folder, or a file in it, couldn't be read or written.
+    case storage
+    /// A check, a token test or a save holds the run lock.
+    case busy
+    /// The host's `token` closure throws these two: no token is saved, or the
+    /// Keychain couldn't be read and gave this status.
+    case missingToken, keychain(Int32)
+    case invalidAddress, invalidResponse, tooManyRecords, recordMissing
+    /// Cloudflare answered with a record other than the configured one.
+    case identityChanged
+    /// Cloudflare refused the token, or its access to the record's zone.
+    case authentication
+    case http(Int)
+    /// The server limits requests until this time.
+    case rateLimited(Date)
+    /// The network, or which process owns the checks, changed during a pass.
+    case networkChanged
+    case paused(PauseReason), timeout
+    /// For a host whose helper doesn't answer. The engine never throws it.
+    case helperUnavailable
     /// The check was cancelled; a change already sent may still have completed.
     case cancelled
     /// A secure connection could not be completed.

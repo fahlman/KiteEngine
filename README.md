@@ -12,8 +12,8 @@ interface, without Kite's menu bar design.
 - Finds each configured record in its Cloudflare zone and changes only its
   address, and only when the address has changed. It never creates or deletes
   records. A dry run reports what would change without changing anything.
-- Runs one update pass at a time, even across processes, and stops a pass before
-  it changes anything if the network changes.
+- Runs one update pass at a time, even across processes. If the network changes,
+  the running pass stops before its next change.
 - Plans when checks run, and keeps retrying after a network change until a check
   on the new network completes.
 - Waits out Cloudflare's rate limits, and can limit updates to one designated
@@ -189,6 +189,11 @@ The example keeps the engine's rules for your app:
   an edit or a manual check, as they do when Cloudflare rejects the token. It
   throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
   be read, such as while it's locked, and the next due check tries again.
+- **Limit updates to one network with `networkPolicy`.** While the Mac is on that
+  network, save `.designated(try await network.currentBinding())`. The engine
+  knows it by its interface and its router's hardware address, so it needs an
+  IPv4 router. On any other network, checks change nothing and the status says
+  why, such as `.stopped(.paused(.awayFromDesignatedNetwork))`.
 - **Test the token with `testToken()`.** The coordinator reads each saved record
   and changes nothing. It holds the run lock and keeps to the server's limits, as
   a check does, so stop the scheduler first, as for a save. It returns how many
