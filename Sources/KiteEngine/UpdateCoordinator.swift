@@ -199,7 +199,7 @@ public actor UpdateCoordinator {
             for record in config.records { try await client.checkRecordAccess(record, context: context) }
         } catch {
             if case .rateLimited(let until) = error as? DDNSError {
-                status.limit(until: until)
+                status.limit(until: until, now: now)
                 try locked.save(status)
             }
             // A cancelled request ends with the transport's own error.
@@ -313,7 +313,7 @@ public actor UpdateCoordinator {
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
                 RecordOutcome(id: $0.id, result: .notCompleted(reason))
             }
-            if case .rateLimited(let until) = reason { status.limit(until: until) }
+            if case .rateLimited(let until) = reason { status.limit(until: until, now: now) }
             switch reason {
             // Not `.keychain`: a locked Keychain opens again without an edit, and
             // the next check that finds it locked sends nothing.
