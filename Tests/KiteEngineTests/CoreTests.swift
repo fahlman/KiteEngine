@@ -63,12 +63,11 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
-        // A folder in a file's place can't be replaced, or read as a file.
-        for name in ["Configuration.plist", "Status.plist"] {
-            try FileManager.default.createDirectory(at: directory.appending(path: "\(name)/folder"), withIntermediateDirectories: true)
-        }
+        // Both files can still be read, as not saved yet, so only the writes fail.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         #expect(throws: DDNSError.storage) { try store.save(Configuration()) }
         #expect(throws: DDNSError.storage) { try store.save(UpdateStatus()) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let file = directory.appending(path: "file"); try Data().write(to: file)
         #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
     }

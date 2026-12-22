@@ -213,12 +213,20 @@ public actor UpdateCoordinator {
             }
             // A token can work in one zone and not in another, so a refusal ends
             // the work in its zone, and the pass only once every zone refused.
-            var refusedZones: Set<String> = []
+            let zones = Set(records.map(\.zoneID))
+            var askedZones: Set<String> = [], refusedZones: Set<String> = []
             for record in records {
                 do {
                     try await context.check()
                     guard !refusedZones.contains(record.zoneID) else { throw DDNSError.authentication }
                     guard let observation = addresses[record.type] else { throw DDNSError.invalidAddress }
+                    let firstInZone = askedZones.insert(record.zoneID).inserted
+                    if case .failure = observation, firstInZone, zones.count > 1 {
+                        // Nothing can be written without an address, but until this
+                        // zone is asked, a token that every zone refuses would look
+                        // like one that only some refuse.
+                        try await client.checkRecordAccess(record, context: context)
+                    }
                     let outcome = try await client.update(record, address: observation.get(), dryRun: config.dryRun, context: context)
                     status.outcomes.append(outcome)
                     if outcome.kind == .updated {
@@ -236,7 +244,7 @@ public actor UpdateCoordinator {
                     case .rateLimited, .networkChanged, .paused, .timeout: throw error
                     case .authentication:
                         refusedZones.insert(record.zoneID)
-                        if records.allSatisfy({ refusedZones.contains($0.zoneID) }) { throw error }
+                        if refusedZones == zones { throw error }
                     default: break
                     }
                 } catch {

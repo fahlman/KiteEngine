@@ -154,6 +154,9 @@ The example keeps the engine's rules for your app:
   that takes a `check` closure. When it checks here, pass `fresh` on as
   `freshContext` and return the result as `.checked(result)`, so the scheduler
   knows how the pass ended. When it asks the other process, return `.delegated`.
+  `onResult` never gets that process's answer, so call
+  `Task.checkCancellation()` before you show it: a newer request cancels the
+  check, and its answer is then out of date.
 - **Show results from `onResult`.** When a newer request replaces a check, what
   that check learned is out of date, so the scheduler doesn't pass it on.
 - **Capture weakly, and keep your object.** The observer keeps your callback, and

@@ -227,6 +227,25 @@ import KiteEngine
         #expect(status.outcomes.map(\.result) == [.failed(.authentication), .failed(.authentication)])
     }
 
+    /// A zone whose only record has no address to write is still asked, so a
+    /// rejected token stops scheduled checks there too. One that doesn't refuse
+    /// the token keeps them going: its address may only be missing for now.
+    @Test(arguments: [true, false])
+    func zoneWithoutAnAddressIsStillAsked(_ refuses: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        configuration.records[1].type = .AAAA // the fake address service has no IPv6 address
+        try pass.store.save(configuration)
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
+        await pass.services.answer(two, with: refuses ? HTTPResponse(data: Data(), status: 401) : emptyList())
+        let status = try await pass.coordinator().check().status
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(status.blockedRevision == (refuses ? configuration.revision : nil))
+        #expect(status.summary == (refuses ? .stopped(.authentication) : .needAttention(failed: 2, of: 2)))
+        #expect(await pass.services.patches == 0)
+    }
+
     @Test func eachConfirmedWriteIsSavedBeforeTheNextRecord() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         let saved = Recorder<[RecordOutcome.Kind]>()
