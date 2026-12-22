@@ -114,15 +114,16 @@ final class SchedulerHarness {
         now = now.addingTimeInterval(seconds)
     }
     /// Ends the oldest running check with this outcome.
-    func finishCheck(_ outcome: CheckScheduler.Outcome) {
-        checks.removeFirst().resume(returning: .success(outcome))
-    }
+    func finishCheck(_ outcome: CheckScheduler.Outcome) { endCheck(.success(outcome)) }
     /// Ends the oldest running check with this error.
-    func failCheck(_ error: any Error) {
-        checks.removeFirst().resume(returning: .failure(error))
+    func failCheck(_ error: any Error) { endCheck(.failure(error)) }
+    private func endCheck(_ result: Result<CheckScheduler.Outcome, any Error>) {
+        guard !checks.isEmpty else { Issue.record("No check is running."); return }
+        checks.removeFirst().resume(returning: result)
     }
     /// Ends the oldest held pass cancellation, or the newest.
     func endCancellation(newest: Bool = false) {
+        guard !cancellations.isEmpty else { Issue.record("No pass is being cancelled."); return }
         (newest ? cancellations.removeLast() : cancellations.removeFirst()).resume()
     }
     /// Ends whatever the test left running, so no task outlives it.
