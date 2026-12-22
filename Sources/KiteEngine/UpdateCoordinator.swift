@@ -195,8 +195,9 @@ public actor UpdateCoordinator {
     ///   holds the run lock, why the settings or the status couldn't be read or
     ///   saved, or `CancellationError` if the caller was cancelled before its own
     ///   pass began. What stops a pass isn't thrown: the result's status says it.
-    ///   If the status can't be saved, its server limit and due date still hold back
-    ///   this coordinator's checks, and each one held back throws that problem again.
+    ///   If the status can't be saved, its server limit, credential block and due date
+    ///   still hold back this coordinator's checks, and each one held back throws that
+    ///   problem again.
     public func check(manual: Bool = false, freshContext: Bool = false) async throws -> PassResult {
         // A caller cancelled before it got here, such as a check its scheduler
         // has replaced, starts nothing, so no pass begins after `cancel` returned.
@@ -206,7 +207,7 @@ public actor UpdateCoordinator {
             let result = try await joined.task.value
             // A manual check runs despite a credential block, and a manual or
             // fresh one before the due date (Codex-F3 on fahlman/Kite#19).
-            guard case .skipped = result.ending, !joined.request.covers(request) else { return result }
+            guard case .skipped = result.ending, !joined.request.covers(request) else { return try reported(result) }
             // The joined pass has ended, though its caller may not have cleared it yet.
             if active?.task == joined.task { active = nil }
             return try await check(manual: manual, freshContext: freshContext)
@@ -224,7 +225,17 @@ public actor UpdateCoordinator {
         // By the time this resumes, a request that joined this pass may have
         // started the next one, which stays.
         defer { timer.cancel(); if active?.task == task { active = nil } }
-        return try await task.value
+        return try reported(await task.value)
+    }
+    /// What `check` returns. A check that was held back ran no pass, but while the
+    /// status can't be saved, the host still has to hear that.
+    private func reported(_ result: PassResult) throws -> PassResult {
+        switch result.ending {
+        case .skipped(.credentialBlock), .skipped(.notDue), .coolingDown:
+            if unsaved != nil { throw DDNSError.storage }
+        case .skipped(.notOwner), .completed, .rateLimited, .interrupted: break
+        }
+        return result
     }
     /// Tests the token by reading every saved record, even one that's turned off,
     /// as a pass reads it. It changes no DNS, so it runs on any network and in a
@@ -291,8 +302,6 @@ public actor UpdateCoordinator {
         }
         let now = dependencies.now()
         if let hold = status.hold(configuration: config, manual: manual, fresh: freshContext, now: now) {
-            // No pass runs, but the host still has to hear that its status can't be saved.
-            guard unsaved == nil else { throw DDNSError.storage }
             let ending: PassResult.Ending = switch hold {
             case .serverLimit(let until): .coolingDown(until: until)
             case .credentialBlock: .skipped(.credentialBlock)

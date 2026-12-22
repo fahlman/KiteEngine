@@ -383,7 +383,47 @@ import KiteEngine
         pass.allowSaving(false)
         await #expect(throws: DDNSError.storage) { try await coordinator.testToken() }
         await #expect(throws: DDNSError.storage) { try await coordinator.check(manual: true) }
+        // It holds back another test as well, which says so.
+        let held = await #expect(throws: DDNSError.self) { try await coordinator.testToken() }
+        if case .rateLimited? = held {} else { Issue.record("Expected the limit, not \(String(describing: held))") }
         #expect(await pass.services.requests.count == 1)
+    }
+
+    /// The checks can move to the other process while a limit is unsaved. This one
+    /// saves it as soon as it can, so it holds there too.
+    @Test func unsavedLimitReachesTheOtherProcess() async throws {
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
+        let ownership = Ownership()
+        let coordinator = pass.coordinator(ownership: { await ownership.answer() })
+        pass.allowSaving(false)
+        await #expect(throws: DDNSError.storage) { try await coordinator.check() }
+        pass.allowSaving(true)
+        await ownership.lose(.underTheLock)
+        #expect(try await coordinator.check().ending == .skipped(.notOwner))
+        let limit = try #require(pass.store.status().cooldownUntil)
+        #expect(try await pass.coordinator().check(manual: true).ending == .coolingDown(until: limit))
+    }
+
+    /// While the status can't be saved, a manual check that joins a held one still
+    /// runs its own pass, though both report the problem.
+    @Test func manualCheckRunsAfterJoiningAHeldOneThatCannotSave() async throws {
+        let pass = try await PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        let gate = OwnershipGate()
+        let coordinator = pass.coordinator(ownership: { await gate.answer() })
+        pass.allowSaving(false)
+        await gate.open()
+        await #expect(throws: DDNSError.storage) { try await coordinator.check() }
+        #expect(await pass.services.discoveries == 1)
+
+        await gate.close()
+        let scheduled = Task { try await coordinator.check() }
+        await gate.asked()
+        let manual = await startCheck(on: coordinator, manual: true)
+        await gate.open()
+        await #expect(throws: DDNSError.storage) { try await scheduled.value }
+        await #expect(throws: DDNSError.storage) { try await manual.value }
+        #expect(await pass.services.discoveries == 2)
     }
 
     /// A status that this process couldn't save doesn't replace a newer one that
@@ -1305,7 +1345,7 @@ private actor Ownership {
 }
 
 /// Holds each ownership question until the test opens the gate, then answers
-/// yes to every one.
+/// yes to every one until the test closes it.
 private actor OwnershipGate {
     private var isOpen = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -1322,6 +1362,7 @@ private actor OwnershipGate {
     func asked() async {
         for await _ in questions { break }
     }
+    func close() { isOpen = false }
     func open() {
         isOpen = true
         for question in held { question.resume() }
