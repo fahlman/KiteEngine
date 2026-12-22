@@ -24,7 +24,8 @@ public final class CheckScheduler {
     /// pass's result is better shown from `OnResult`, which never gets an old one.
     public typealias Check = @MainActor (_ manual: Bool, _ fresh: Bool) async throws -> Outcome
     /// The host's wait before its next check, given what the last one did, or
-    /// nil if it threw.
+    /// nil if it threw. Take the wait from `outcome`: `OnResult` runs after this,
+    /// so whatever it updates still shows the check before.
     public typealias Delay = @MainActor (_ outcome: Outcome?) -> TimeInterval
     /// Shows the result of a pass this process asked for. It runs once for each
     /// check that returned one, unless a newer request replaced the check. A
