@@ -78,7 +78,9 @@ import Testing
 }
 
 /// The addresses a DNS record may be pointed at. Both ends of each reserved range
-/// are refused, and the addresses just outside it aren't.
+/// are refused, and the addresses just outside it aren't. IANA lists a few small
+/// blocks inside `2001::/23`, and `64:ff9b::/96`, as globally reachable. No home
+/// connection gets an address in them, so the engine refuses them on purpose.
 @Suite struct PublicAddressTests {
     @Test(arguments: [
         ("0.0.0.0", "0.255.255.255", nil, "1.0.0.0"),
