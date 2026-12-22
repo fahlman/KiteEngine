@@ -2,6 +2,9 @@ import Foundation
 import Testing
 @testable import KiteEngine
 
+// Rules of single parts of the engine: what it refuses, what it sends again, and
+// that an AAAA record is handled like an A record.
+
 /// Which settings can be saved and used, and the reason a host gets for the rest.
 @Suite struct SettingsLimitTests {
     @Test(arguments: [(59, false), (60, true), (86_400, true), (86_401, false)])
@@ -119,5 +122,85 @@ import Testing
         for address in [before, after].compactMap({ $0 }) {
             #expect(throws: Never.self, "\(address)") { try IPAddress(address, type: type) }
         }
+    }
+}
+
+/// An AAAA record from end to end: the other tests' records are A records.
+@Suite struct IPv6RecordTests {
+    @Test func recordGetsTheIPv6Address() async throws {
+        let services = IPv6Services(address: "2606:4700::1111", content: "2606:4700::2222")
+        let outcome = try await update(using: services)
+        #expect(outcome.kind == .updated && outcome.address == "2606:4700::1111")
+        let requests = await services.requests
+        #expect(requests.map(\.httpMethod) == ["GET", "GET", "PATCH"])
+        #expect(requests[1].url?.query()?.contains("type=AAAA") == true)
+        let body = try #require(requests[2].httpBody)
+        #expect(try JSONDecoder().decode([String: String].self, from: body) == ["content": "2606:4700::1111"])
+    }
+
+    /// One IPv6 address can be written in several ways. Another spelling isn't
+    /// another address, so it's no reason to write.
+    @Test func anotherSpellingIsNotAChange() async throws {
+        let services = IPv6Services(address: "2606:4700::1111", content: "2606:4700:0:0:0:0:0:1111")
+        #expect(try await update(using: services).kind == .unchanged)
+        #expect(await services.requests.map(\.httpMethod) == ["GET", "GET"])
+    }
+
+    /// Finds the address and updates the record, as a pass does.
+    private func update(using services: IPv6Services) async throws -> RecordOutcome {
+        var configured = record(); configured.type = .AAAA
+        let address = try await IPDiscovery(transport: services).address(for: .AAAA, context: PassContext())
+        return try await CloudflareClient(token: "fixture", transport: services)
+            .update(configured, address: address, dryRun: false, context: PassContext())
+    }
+}
+
+/// Which failed requests are sent again, and how often.
+@Suite struct RetryTests {
+    /// Trying again helps only if the failure may pass by itself.
+    @Test func onlyFailuresThatMayPassAreTriedAgain() {
+        for code: URLError.Code in [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet] {
+            #expect(isTransient(URLError(code)), "\(code)")
+        }
+        #expect(isTransient(DDNSError.http(500)) && isTransient(DDNSError.http(599)))
+        let lasting: [any Error] = [URLError(.cancelled), URLError(.secureConnectionFailed), DDNSError.http(304), DDNSError.http(404),
+                                    DDNSError.http(499), DDNSError.authentication, DDNSError.invalidResponse, CancellationError()]
+        for error in lasting { #expect(!isTransient(error), "\(error)") }
+    }
+
+    /// This takes about three seconds, the engine's own waits between the tries.
+    @Test func readThatKeepsFailingIsSentThreeTimes() async throws {
+        let services = FailingServices()
+        await #expect(throws: DDNSError.http(500)) {
+            try await CloudflareClient(token: "fixture", transport: services).checkRecordAccess(record(), context: PassContext())
+        }
+        #expect(await services.requests == 3)
+    }
+}
+
+/// ipify's IPv6 service, which reports `address`, and Cloudflare with one AAAA
+/// record that holds `content`.
+private actor IPv6Services: HTTPTransport {
+    private(set) var requests: [URLRequest] = []
+    private let address: String
+    private let content: String
+    init(address: String, content: String) { self.address = address; self.content = content }
+
+    func send(_ request: URLRequest, limit: Int) -> HTTPResponse {
+        requests.append(request)
+        if request.url?.host() == "api6.ipify.org" { return HTTPResponse(data: Data("\(address)\n".utf8)) }
+        let reply = request.httpMethod == "PATCH" ? single(content: address) : list(content: content)
+        // The shared fixtures describe an A record.
+        let text = String(decoding: reply.data, as: UTF8.self).replacingOccurrences(of: "\"type\":\"A\"", with: "\"type\":\"AAAA\"")
+        return HTTPResponse(data: Data(text.utf8))
+    }
+}
+
+/// A server that answers every request with an error.
+private actor FailingServices: HTTPTransport {
+    private(set) var requests = 0
+    func send(_ request: URLRequest, limit: Int) -> HTTPResponse {
+        requests += 1
+        return HTTPResponse(data: Data(), status: 500)
     }
 }
