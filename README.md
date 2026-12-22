@@ -184,6 +184,11 @@ The example keeps the engine's rules for your app:
   at once, after any server limit. A new installation, with no settings saved,
   waits an interval. After a check that threw, it retries after
   `CheckScheduler.pendingRetry` instead.
+- **Say why the token can't be read.** Your `token` closure throws
+  `DDNSError.missingToken` when no token is saved. Scheduled checks then wait for
+  an edit or a manual check, as they do when Cloudflare rejects the token. It
+  throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
+  be read, such as while it's locked, and the next due check tries again.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until

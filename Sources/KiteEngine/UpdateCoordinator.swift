@@ -84,6 +84,10 @@ public actor UpdateCoordinator {
     /// What a pass uses from outside the shared rules, so hosts and tests can
     /// replace each part. The host supplies the token; the engine stores none.
     public struct Dependencies: Sendable {
+        /// Reads the API token at the start of each pass. If none is saved, throw
+        /// `DDNSError.missingToken`: scheduled checks then wait for an edit or a
+        /// manual check. If the Keychain can't be read now, throw
+        /// `DDNSError.keychain` with its status: the next due check tries again.
         public var token: @Sendable () throws -> String
         /// Makes the transport for one pass; address discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
