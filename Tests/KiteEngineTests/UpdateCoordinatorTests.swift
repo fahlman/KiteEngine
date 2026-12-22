@@ -188,6 +188,30 @@ import KiteEngine
         #expect(status.outcomes.map(\.result) == [.updated, .notCompleted(.cancelled)])
     }
 
+    /// Settings that didn't change, as when the save that stopped a pass then
+    /// failed, still get a check as soon as the host plans one, not an interval later.
+    @Test func cancelledPassLeavesTheNextCheckDue() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            try await Task.sleep(for: .seconds(600))
+        }
+        let coordinator = pass.coordinator()
+        let check = Task { try await coordinator.check() }
+        for await _ in listing { break }
+        await coordinator.cancel()
+        _ = try? await check.value
+        #expect(try pass.store.status().summary == .stopped(.cancelled))
+
+        await pass.services.whenListing { _ in }
+        let next = try await coordinator.check()
+        #expect(next.status.summary == .allMatch)
+        #expect(await pass.services.discoveries == 2)
+        // A pass that completed is followed by the interval, as before.
+        #expect(next.status.nextDue == pass.now.addingTimeInterval(Double(pass.configuration.updateIntervalSeconds)))
+    }
+
     @Test func ineligibleNetworkMakesNoRequests() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         await pass.network.pause()
