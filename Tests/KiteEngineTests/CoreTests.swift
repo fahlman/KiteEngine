@@ -23,9 +23,7 @@ extension PassContext {
     /// A new installation reads its settings many times before the first save. A
     /// host that reloads them, in either process, mustn't see that as an edit.
     @Test func unsavedSettingsReadAsOneValue() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         let unsaved = try store.configuration()
         #expect(try store.configuration() == unsaved)
         // The app and the helper are separate processes, so the revision is fixed.
@@ -44,12 +42,10 @@ extension PassContext {
         }
     }
     @Test func binaryPersistenceAndUnknownSchemaPreserved() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         var config = Configuration(); config.records = [record()]
         config = try await store.withLock { try $0.save(config) }
-        let url = directory.appending(path: "Configuration.plist")
+        let url = store.directory.appending(path: "Configuration.plist")
         #expect(try Data(contentsOf: url).starts(with: Data("bplist00".utf8)))
         #expect(try store.configuration() == config)
         config.schemaVersion = 99
@@ -68,23 +64,19 @@ extension PassContext {
     /// A host shows `.storage` as a problem with the saved settings. The file
     /// system's own error would reach it as `.unexpected`.
     @Test func failedSavesAreStorageProblems() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         // Both files can still be read, as not saved yet, so only the writes fail.
         try await store.withLock { locked in
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: store.directory.path)
             #expect(throws: DDNSError.storage) { try locked.save(Configuration()) }
             #expect(throws: DDNSError.storage) { try locked.save(UpdateStatus()) }
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.directory.path)
         }
-        let file = directory.appending(path: "file"); try Data().write(to: file)
+        let file = store.directory.appending(path: "file"); try Data().write(to: file)
         #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
     }
     @Test func designatedNetworkPersistsAndNeedsARouter() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         var config = Configuration()
         config.networkPolicy = .designated(NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff"))
         config = try await store.withLock { try $0.save(config) }
@@ -96,18 +88,16 @@ extension PassContext {
     /// Settings that a host couldn't load are never saved over, and nor are good
     /// ones beside a status it couldn't load, since it may have shown neither.
     @Test(arguments: Unreadable.allCases) func settingsThatCannotBeLoadedAreKept(_ file: Unreadable) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         var config = Configuration(); config.records = [record()]
         try await store.withLock { try $0.save(config) }
-        let settings = directory.appending(path: "Configuration.plist"), encoder = PropertyListEncoder()
+        let settings = store.directory.appending(path: "Configuration.plist"), encoder = PropertyListEncoder()
         switch file {
         case .newerSettings: config.schemaVersion += 1; try encoder.encode(config).write(to: settings)
         case .damagedSettings: try Data("not settings".utf8).write(to: settings)
         case .newerStatus:
             var status = UpdateStatus(); status.schemaVersion += 1
-            try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
+            try encoder.encode(status).write(to: store.directory.appending(path: "Status.plist"))
         }
         let saved = try Data(contentsOf: settings)
         await #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) {
@@ -116,10 +106,8 @@ extension PassContext {
         #expect(try Data(contentsOf: settings) == saved)
     }
     @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
-        let url = directory.appending(path: "Status.plist")
+        let store = try SharedStore.temporary(); defer { store.remove() }
+        let url = store.directory.appending(path: "Status.plist")
         var status = UpdateStatus()
         status.summary = .stopped(.paused(.awayFromDesignatedNetwork))
         status.outcomes = [RecordOutcome(id: UUID(), result: .notCompleted(.rateLimited(Date(timeIntervalSince1970: 1_000))))]
@@ -144,10 +132,8 @@ extension PassContext {
     /// A damaged status holds no settings, so it can't stop the checks until
     /// someone deletes it. A server's limit in it still counts if it can be read.
     @Test func damagedStatusReadsAsNoStatus() throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
-        let url = directory.appending(path: "Status.plist"), limit = Date(timeIntervalSince1970: 1_000)
+        let store = try SharedStore.temporary(); defer { store.remove() }
+        let url = store.directory.appending(path: "Status.plist"), limit = Date(timeIntervalSince1970: 1_000)
         let damaged: [String: Any] = ["schemaVersion": UpdateStatus.currentSchema, "summary": 7, "outcomes": [Any](), "cooldownUntil": limit]
         let files = [Data(), Data("not a status".utf8),
                      try PropertyListSerialization.data(fromPropertyList: damaged, format: .binary, options: 0)]
@@ -472,11 +458,9 @@ extension PassContext {
     /// record's request is the one stopped, which must not count as a failed
     /// connection.
     @Test func passOutOfTimeIsInterrupted() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         var configuration = Configuration(); configuration.records = [record()]
-        try await store.withLock { [configuration] in try $0.save(configuration) }
+        try await store.withLock { try $0.save(configuration) }
         var dependencies = UpdateCoordinator.Dependencies(token: { "fixture" }, transport: { SilentTransport() })
         dependencies.timeLimit = .milliseconds(500)
         let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
@@ -506,14 +490,12 @@ extension PassContext {
 
 @Suite struct ProcessLockTests {
     @Test func anotherProcessCannotEnterAndCrashReleasesLock() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         // The KiteEngineTestLockHolder tool is built next to this test bundle.
         let holder = Bundle(for: TestBundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "KiteEngineTestLockHolder")
         let process = Process(); let output = Pipe(); let input = Pipe()
         process.executableURL = holder
-        process.arguments = [directory.path]
+        process.arguments = [store.directory.path]
         process.standardOutput = output; process.standardInput = input
         try process.run()
         defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
@@ -527,9 +509,7 @@ extension PassContext {
     /// lock is waited for: a busy error from the work itself comes back at once,
     /// and the work isn't done twice.
     @Test func lockCanBeWaitedFor() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SharedStore(directory: directory)
+        let store = try SharedStore.temporary(); defer { store.remove() }
         let (held, hold) = AsyncStream.makeStream(of: Void.self)
         let pass = Task {
             try await store.withLock { _ in

@@ -26,3 +26,11 @@ func single(content: String, name: String = "home.example.com", id: String = Str
 func checked(_ ending: PassResult.Ending, _ status: UpdateStatus = UpdateStatus()) -> CheckScheduler.Outcome {
     .checked(PassResult(ending, status: status, configuration: Configuration()))
 }
+
+extension SharedStore {
+    /// A store in a new folder of its own. The test removes it when it ends.
+    static func temporary() throws -> Self {
+        try Self(directory: .temporaryDirectory.appending(path: UUID().uuidString))
+    }
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+}

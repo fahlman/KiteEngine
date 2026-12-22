@@ -22,7 +22,7 @@ import KiteEngine
         case .dueDate: older.nextDue = pass.now.addingTimeInterval(120)
         }
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        try encoder.encode(older).write(to: pass.directory.appending(path: "Status.plist"))
+        try encoder.encode(older).write(to: pass.store.directory.appending(path: "Status.plist"))
 
         _ = try await pass.coordinator().check()
         let checked = try pass.store.status()
@@ -448,11 +448,7 @@ import KiteEngine
         defer { timers.close(scheduler) }
 
         await owner.lose(loss)
-        await scheduler.networkChanged()
-        #expect(await timers.next() == .cancellingPass)
-        #expect(await timers.next() == .waiting(1))
-        timers.fire()
-        #expect(await timers.next() == .checking(manual: false, fresh: true))
+        await timers.changeNetwork(scheduler)
         // No pass ran, so the next check waits as long as the host says; or the
         // pass stopped when the checks moved, so it retries soon.
         let wait = loss == .underTheLock ? SchedulerHarness.ordinaryDelay : CheckScheduler.pendingRetry
@@ -632,11 +628,7 @@ import KiteEngine
         try pass.leave(limited)
         let discoveries = await pass.services.discoveries
 
-        await scheduler.networkChanged()
-        #expect(await timers.next() == .cancellingPass)
-        #expect(await timers.next() == .waiting(1))
-        timers.fire()
-        #expect(await timers.next() == .checking(manual: false, fresh: true))
+        await timers.changeNetwork(scheduler)
         #expect(await timers.next() == .waiting(end.timeIntervalSince(timers.now)))
         for _ in 1...5 {
             timers.advance(by: 10)
@@ -676,11 +668,7 @@ import KiteEngine
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "0"))
         let discoveries = await pass.services.discoveries
 
-        await scheduler.networkChanged()
-        #expect(await timers.next() == .cancellingPass)
-        #expect(await timers.next() == .waiting(1))
-        timers.fire()
-        #expect(await timers.next() == .checking(manual: false, fresh: true))
+        await timers.changeNetwork(scheduler)
         // The first limit's retry comes as soon as the host allows.
         #expect(await timers.next() == .waiting(1))
         timers.fire()
@@ -745,11 +733,7 @@ import KiteEngine
         case .afterAnOwnershipSkip: app.helperHasNextQuestion = true
         }
 
-        await scheduler.networkChanged()
-        #expect(await timers.next() == .cancellingPass)
-        #expect(await timers.next() == .waiting(1))
-        timers.fire()
-        #expect(await timers.next() == .checking(manual: false, fresh: true))
+        await timers.changeNetwork(scheduler)
         #expect(await timers.next() == .waiting(CheckScheduler.handbackWindow))
         #expect(scheduler.changePending)
         #expect(await pass.services.discoveries == discoveries)
@@ -787,16 +771,7 @@ import KiteEngine
         let saved = try await pass.save(pass.configuration)
         let app = AppSide()
         let timers = SchedulerHarness(startingAt: pass.now)
-        let scheduler = timers.makeScheduler(
-            // As the app's check does with the helper off, on the scheduler's clock.
-            check: { manual, fresh in
-                let coordinator = pass.coordinator(ownership: { await app.ownsChecks() }, at: timers.now)
-                return .checked(try await coordinator.check(manual: manual, freshContext: fresh))
-            },
-            delay: { outcome in
-                CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
-            },
-            cancelPass: {})
+        let scheduler = pass.makeScheduler(for: .app, on: timers, ownership: { await app.ownsChecks() })
         defer { timers.close(scheduler) }
 
         // The helper, or another copy of the app, holds the lock.
@@ -855,21 +830,7 @@ import KiteEngine
         let discoveries = await pass.services.discoveries
         // The save comes 541 seconds before the limit ends.
         let timers = SchedulerHarness(startingAt: limitEnds.addingTimeInterval(-541))
-        let scheduler = timers.makeScheduler(
-            minimumDelay: host == .app ? 1 : 5,
-            // Each host's check on the scheduler's clock; the app's runs the
-            // pass itself, as with the helper off.
-            check: { manual, fresh in
-                .checked(try await pass.coordinator(role: host == .app ? .app : .helper, at: timers.now)
-                    .check(manual: manual, freshContext: fresh))
-            },
-            delay: { outcome in
-                switch host {
-                case .app: CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
-                case .helper: CheckScheduler.helperDelay(after: outcome, now: timers.now)
-                }
-            },
-            cancelPass: {})
+        let scheduler = pass.makeScheduler(for: host, on: timers)
         defer { timers.close(scheduler) }
 
         switch host {
@@ -909,13 +870,7 @@ import KiteEngine
         var off = pass.configuration; off.backgroundUpdatesRequested = false
         try await pass.save(off)
         let timers = SchedulerHarness(startingAt: pass.now)
-        let scheduler = timers.makeScheduler(
-            minimumDelay: 5,
-            check: { manual, fresh in
-                .checked(try await pass.coordinator(role: .helper, at: timers.now).check(manual: manual, freshContext: fresh))
-            },
-            delay: { outcome in CheckScheduler.helperDelay(after: outcome, now: timers.now) },
-            cancelPass: {})
+        let scheduler = pass.makeScheduler(for: .helper, on: timers)
         defer { timers.close(scheduler) }
 
         scheduler.schedule(after: 1)  // The helper starts.
@@ -945,13 +900,7 @@ import KiteEngine
     @MainActor @Test func newInstallationChecksAnIntervalApartUntilItsFirstSave() async throws {
         let pass = try await PassHarness(saving: false); defer { pass.remove() }
         let timers = SchedulerHarness(startingAt: pass.now)
-        let scheduler = timers.makeScheduler(
-            // As the app's check does with the helper off, on the scheduler's clock.
-            check: { manual, fresh in
-                .checked(try await pass.coordinator(at: timers.now).check(manual: manual, freshContext: fresh))
-            },
-            delay: { outcome in CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now) },
-            cancelPass: {})
+        let scheduler = pass.makeScheduler(for: .app, on: timers)
         defer { timers.close(scheduler) }
 
         scheduler.schedule(after: 1)  // The app starts.
@@ -994,21 +943,7 @@ import KiteEngine
         var b = pass.configuration; b.backgroundUpdatesRequested = host == .helper
         try await pass.save(b)
         let timers = SchedulerHarness(startingAt: pass.now)
-        let scheduler = timers.makeScheduler(
-            minimumDelay: host == .app ? 1 : 5,
-            // Each host's check on the scheduler's clock; the app's runs the
-            // pass itself, as with the helper off.
-            check: { manual, fresh in
-                .checked(try await pass.coordinator(role: host == .app ? .app : .helper, at: timers.now)
-                    .check(manual: manual, freshContext: fresh))
-            },
-            delay: { outcome in
-                switch host {
-                case .app: CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
-                case .helper: CheckScheduler.helperDelay(after: outcome, now: timers.now)
-                }
-            },
-            cancelPass: {})
+        let scheduler = pass.makeScheduler(for: host, on: timers)
         defer { timers.close(scheduler) }
         // A prompt check: the app plans one after a save or a token test, and
         // the app's request to reload brings one in the helper.
@@ -1027,7 +962,7 @@ import KiteEngine
         #expect(await timers.next() == .checking(manual: false, fresh: false))
         #expect(await timers.next() == .waiting(limitEnds.timeIntervalSince(timers.now)))
 
-        let file = pass.directory.appending(path: "Configuration.plist")
+        let file = pass.store.directory.appending(path: "Configuration.plist")
         let readable = try Data(contentsOf: file)
         try Data("not settings".utf8).write(to: file)
         for _ in 1...2 {
@@ -1071,7 +1006,6 @@ private struct StatusVersion1: Encodable {
 /// A coordinator's surroundings: a temporary store holding two enabled A records,
 /// a token, an eligible network, fake services and a fixed clock.
 private struct PassHarness {
-    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let store: SharedStore
     let configuration: Configuration
     let services = FakeServices(names: [one, two])
@@ -1083,11 +1017,31 @@ private struct PassHarness {
     ///   with no settings at all, as on a new installation. `configuration`
     ///   holds the records either way.
     init(saving: Bool = true) async throws {
-        store = try SharedStore(directory: directory)
+        store = try SharedStore.temporary()
         var configuration = Configuration()
         configuration.records = [record(name: one), record(name: two)]
         if saving { configuration = try await store.withLock { try $0.save(configuration) } }
         self.configuration = configuration
+    }
+    /// A scheduler that runs this harness's passes on `timers`' clock by the rules
+    /// of one of Kite's processes: the app while the helper is off, or the helper,
+    /// which never waits less than five seconds.
+    @MainActor
+    func makeScheduler(for host: UpdateCoordinatorTests.CheckHost, on timers: SchedulerHarness,
+                       ownership: @escaping @Sendable () async -> Bool = { true }) -> CheckScheduler {
+        timers.makeScheduler(
+            minimumDelay: host == .app ? 1 : 5,
+            check: { manual, fresh in
+                .checked(try await coordinator(role: host == .app ? .app : .helper, ownership: ownership, at: timers.now)
+                    .check(manual: manual, freshContext: fresh))
+            },
+            delay: { outcome in
+                switch host {
+                case .app: CheckScheduler.appDelay(after: outcome, helperEnabled: false, now: timers.now)
+                case .helper: CheckScheduler.helperDelay(after: outcome, now: timers.now)
+                }
+            },
+            cancelPass: {})
     }
     /// Saves `configuration` as a host does, and returns it with its new revision.
     @discardableResult
@@ -1097,7 +1051,7 @@ private struct PassHarness {
     /// Leaves `status` in the store, as if a pass had saved it.
     func leave(_ status: UpdateStatus) throws {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
+        try encoder.encode(status).write(to: store.directory.appending(path: "Status.plist"))
     }
     func coordinator(role: ExecutorRole = .app, owns: Bool = true, at time: Date? = nil) -> UpdateCoordinator {
         coordinator(role: role, ownership: { owns }, at: time)
@@ -1111,9 +1065,9 @@ private struct PassHarness {
     }
     /// Lets the store save in its folder, or not, as when the disk is full.
     func allowSaving(_ allowed: Bool) {
-        try? FileManager.default.setAttributes([.posixPermissions: allowed ? 0o700 : 0o500], ofItemAtPath: directory.path)
+        try? FileManager.default.setAttributes([.posixPermissions: allowed ? 0o700 : 0o500], ofItemAtPath: store.directory.path)
     }
-    func remove() { try? FileManager.default.removeItem(at: directory) }
+    func remove() { store.remove() }
 }
 
 /// Stands in for ipify, which reports 1.1.1.1, and Cloudflare, where each record
