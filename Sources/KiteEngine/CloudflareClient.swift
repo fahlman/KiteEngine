@@ -66,8 +66,10 @@ public struct CloudflareClient: Sendable {
         _ = try await uniqueRecord(config, context: context)
     }
 
-    public func update(_ config: RecordConfiguration, address: IPAddress, dryRun: Bool,
-                       context: PassContext) async throws -> RecordOutcome {
+    /// Not public: only a coordinator's pass writes DNS, so no host can skip its
+    /// lock, its ownership and network checks, or a server's limit.
+    func update(_ config: RecordConfiguration, address: IPAddress, dryRun: Bool,
+                context: PassContext) async throws -> RecordOutcome {
         let record = try await uniqueRecord(config, context: context)
         if try IPAddress(record.content, type: config.type, requirePublic: false) == address {
             return RecordOutcome(id: config.id, result: .unchanged, address: address.text)
