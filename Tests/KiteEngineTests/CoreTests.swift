@@ -142,6 +142,28 @@ import Testing
         #expect(try Data(contentsOf: url) == future)
     }
 
+    /// A damaged status holds no settings, so it can't stop the checks until
+    /// someone deletes it. A server's limit in it still counts if it can be read.
+    @Test func damagedStatusReadsAsNoStatus() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let url = directory.appending(path: "Status.plist"), limit = Date(timeIntervalSince1970: 1_000)
+        let damaged: [String: Any] = ["schemaVersion": UpdateStatus.currentSchema, "summary": 7, "outcomes": [Any](), "cooldownUntil": limit]
+        let files = [Data(), Data("not a status".utf8),
+                     try PropertyListSerialization.data(fromPropertyList: damaged, format: .binary, options: 0)]
+        for (file, cooldown) in zip(files, [nil, nil, limit]) {
+            try file.write(to: url)
+            let status = try store.status()
+            #expect(status.summary == .gettingStarted && status.outcomes.isEmpty && status.lastCheck == nil)
+            #expect(status.cooldownUntil == cooldown)
+        }
+        // A file that can't be read at all may be good, so it isn't replaced.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        #expect(throws: DDNSError.storage) { try store.status() }
+    }
+
     @Test func blockedScheduleDoesNotPollAnExpiredDueDate() {
         let now = Date(timeIntervalSince1970: 1_000)
         let configuration = Configuration()
