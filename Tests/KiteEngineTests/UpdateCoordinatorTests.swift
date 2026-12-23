@@ -56,6 +56,20 @@ import KiteEngine
         #expect(await pass.services.listedNames.count == first + 2)
     }
 
+    /// A Mac whose clock was ahead checks again as soon as the clock is right,
+    /// not when it reaches the times saved while it was ahead.
+    @Test(arguments: [false, true]) func clockSetBackDoesNotStopChecks(limited: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        if limited { await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600")) }
+        #expect(try await pass.coordinator().check().kind == (limited ? .rateLimited : .completed))
+        await pass.services.answer(one, with: nil)
+        let corrected = pass.now.addingTimeInterval(-30 * 86_400)
+        let result = try await pass.coordinator(at: corrected).check()
+        #expect(result.kind == .completed && result.status.lastCheck == corrected)
+        // The new times count as usual.
+        #expect(try await pass.coordinator(at: corrected.addingTimeInterval(299)).check().kind == .skipped)
+    }
+
     @Test(arguments: [CredentialProblem.missing, .rejected])
     func credentialProblemWaitsForAManualCheckOrAnEdit(_ problem: CredentialProblem) async throws {
         var pass = try PassHarness(); defer { pass.remove() }
