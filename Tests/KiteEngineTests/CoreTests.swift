@@ -204,6 +204,12 @@ import Testing
         do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
         catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
     }
+    /// The wait a server asks for is capped at the longest update interval.
+    @Test(arguments: ["172800", "99999999999", "Fri, 31 Dec 9999 23:59:59 GMT"])
+    func retryAfterIsCapped(retryAfter: String) throws {
+        do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: retryAfter)); Issue.record("Expected cooldown") }
+        catch DDNSError.rateLimited(let until) { #expect((86_300...86_400).contains(until.timeIntervalSinceNow)) }
+    }
 }
 
 // `PassResult(ran:)` is internal, so its test lives here rather than with the
