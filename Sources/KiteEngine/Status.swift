@@ -49,6 +49,14 @@ public struct UpdateStatus: Codable, Sendable {
     public var outcomes: [RecordOutcome] = []
     public init() {}
 
+    /// Drops the saved due date and server limit if the Mac's clock has been set
+    /// back since the last check. They were saved by the later clock, so they'd
+    /// hold checks back until the clock reached them again, however long that is.
+    mutating func dropTimesFromLaterClock(now: Date) {
+        guard let lastCheck, lastCheck > now else { return }
+        nextDue = nil; cooldownUntil = nil
+    }
+
     /// The wait before the next scheduled check of `configuration`, as the
     /// coordinator would allow it: after any server limit, and for a status
     /// checked against these settings, after its due date.
