@@ -18,8 +18,9 @@ import Testing
         #expect(RouterIdentity.hardwareAddress(in: table, gateway: router, interfaceIndex: 9) == nil)
     }
 
-    @Test func incompleteEntryIsNotAnIdentity() {
-        for hardware: [UInt8] in [[], [0, 0, 0, 0, 0, 0]] {
+    /// No address yet, or the one that macOS puts in every entry when it hides them.
+    @Test func entryWithoutTheRealAddressIsNotAnIdentity() {
+        for hardware: [UInt8] in [[], [0, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0]] {
             let table = neighbor([192, 168, 1, 1], interface: 4, hardware: hardware)
             #expect(RouterIdentity.hardwareAddress(in: table, gateway: router, interfaceIndex: 4) == nil)
         }

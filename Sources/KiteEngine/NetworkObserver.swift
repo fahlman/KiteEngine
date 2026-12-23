@@ -59,6 +59,12 @@ public actor NetworkObserver: NetworkEligibility {
         guard path?.status == .satisfied else { throw DDNSError.paused(.offline) }
         try policy.check(currentBinding(types: types))
     }
+
+    /// The current network, to save as the designated one or compare with it.
+    ///
+    /// macOS 27 hides the router's hardware address from a process without the
+    /// `com.apple.developer.networking.topology-observation` entitlement. There this
+    /// throws `.paused(.unidentifiedRouter)`, and a designated network never matches.
     public func currentBinding(types: Set<RecordType> = [.A, .AAAA]) throws -> NetworkBinding {
         guard let path, path.status == .satisfied, !path.usesInterfaceType(.other),
               let store = SCDynamicStoreCreate(nil, Self.label as CFString, nil, nil) else {
