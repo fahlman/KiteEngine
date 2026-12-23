@@ -30,8 +30,8 @@ public enum PassResult: Sendable {
     /// A pass ran on the current network and reached its result, whatever each
     /// record's outcome. So did one stopped by a credential problem or an
     /// ineligible network: a retry soon on the same network can't change either,
-    /// and each has its own way back, an edit or a manual check, or the network
-    /// observer's next change.
+    /// and each has its own way back: an edit or a manual check, the next due
+    /// check for a locked Keychain, or the network observer's next change.
     case completed(UpdateStatus, configuration: Configuration)
     /// No pass ran, and the saved status is unchanged.
     case skipped(UpdateStatus, because: Skip, configuration: Configuration)
@@ -84,6 +84,10 @@ public actor UpdateCoordinator {
     /// What a pass uses from outside the shared rules, so hosts and tests can
     /// replace each part. The host supplies the token; the engine stores none.
     public struct Dependencies: Sendable {
+        /// Reads the API token at the start of each pass. If none is saved, throw
+        /// `DDNSError.missingToken`: scheduled checks then wait for an edit or a
+        /// manual check. If the Keychain can't be read now, throw
+        /// `DDNSError.keychain` with its status: the next due check tries again.
         public var token: @Sendable () throws -> String
         /// Makes the transport for one pass; address discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
@@ -257,7 +261,9 @@ public actor UpdateCoordinator {
                 status.cooldownUntil = until; status.nextDue = max(status.nextDue ?? until, until)
             }
             switch reason {
-            case .authentication, .missingToken, .invalidConfiguration, .keychain: status.blockedRevision = config.revision
+            // Not `.keychain`: a locked Keychain opens again without an edit, and
+            // the next check that finds it locked sends nothing.
+            case .authentication, .missingToken, .invalidConfiguration: status.blockedRevision = config.revision
             default: break
             }
         }

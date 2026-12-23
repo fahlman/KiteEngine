@@ -129,6 +129,22 @@ import KiteEngine
         #expect(try pass.store.status().lastCheck == nil)
     }
 
+    /// A Keychain that couldn't be read once doesn't stop scheduled checks for
+    /// good: the next one finds it unlocked, with no edit or manual check.
+    @Test func lockedKeychainIsTriedAgain() async throws {
+        var pass = try PassHarness(); defer { pass.remove() }
+        let locked = DDNSError.keychain(-25_308) // errSecInteractionNotAllowed
+        pass.token = { throw locked }
+        let stopped = try await pass.coordinator().check()
+        #expect(stopped.kind == .completed && stopped.status.summary == .stopped(locked))
+        #expect(await pass.services.requests.isEmpty)
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+
+        pass.token = { "fixture" }
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.summary == .allMatch)
+    }
+
     @Test func rateLimitStopsThePassAndStartsACooldown() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600"))
