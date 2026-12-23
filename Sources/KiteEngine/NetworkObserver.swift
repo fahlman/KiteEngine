@@ -57,10 +57,7 @@ public actor NetworkObserver: NetworkEligibility {
     private func checkEligibility(policy: NetworkPolicy, types: Set<RecordType>) throws {
         guard !sleeping else { throw DDNSError.paused(.sleeping) }
         guard path?.status == .satisfied else { throw DDNSError.paused(.offline) }
-        if case .designated(let saved) = policy {
-            let current = try currentBinding(types: types)
-            guard current == saved else { throw DDNSError.paused(.awayFromDesignatedNetwork) }
-        }
+        try policy.check(currentBinding(types: types))
     }
     public func currentBinding(types: Set<RecordType> = [.A, .AAAA]) throws -> NetworkBinding {
         guard let path, path.status == .satisfied, !path.usesInterfaceType(.other),
@@ -80,8 +77,8 @@ public actor NetworkObserver: NetworkEligibility {
                 throw DDNSError.paused(.splitConnection)
             }
         }
-        let matching = path.availableInterfaces.filter { $0.name == interface }
-        guard matching.count == 1, let active = matching.first,
+        // macOS can list one interface more than once.
+        guard let active = path.availableInterfaces.first(where: { $0.name == interface }),
               active.type == .wifi || active.type == .wiredEthernet else {
             throw DDNSError.paused(.ambiguousConnection)
         }
@@ -96,6 +93,10 @@ public actor NetworkObserver: NetworkEligibility {
 // public IPs. Missing neighbor data fails closed; an interface name or private
 // gateway address alone cannot distinguish two unrelated networks.
 enum RouterIdentity {
+    /// What macOS shows instead of another device's hardware address when it hides
+    /// one. It's the same for every router, so it identifies none.
+    private static let hidden: [UInt8] = [2, 0, 0, 0, 0, 0]
+
     static func hardwareAddress(gateway: String, interfaceIndex: Int) -> String? {
         guard let ip = IPv4Address(gateway) else { return nil }
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO]
@@ -132,7 +133,7 @@ enum RouterIdentity {
                         let begin = cursor + 8 + nameLength
                         if addressLength == 6, begin + addressLength <= cursor + size {
                             let address = bytes[begin..<(begin + addressLength)]
-                            if address.contains(where: { $0 != 0 }) { hardware = address.map { String(format: "%02x", $0) }.joined(separator: ":") }
+                            if address.contains(where: { $0 != 0 }), !address.elementsEqual(hidden) { hardware = address.map { String(format: "%02x", $0) }.joined(separator: ":") }
                         }
                     }
                     // Darwin routing messages align sockaddrs to 32 bits, even
