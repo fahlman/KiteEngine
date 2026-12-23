@@ -202,7 +202,9 @@ The example keeps the engine's rules for your app:
   `DDNSError.missingToken` when no token is saved. Scheduled checks then wait for
   an edit or a manual check, as they do when Cloudflare rejects the token. It
   throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
-  be read, such as while it's locked, and the next due check tries again.
+  be read, such as while it's locked, and the next due check tries again. Read the
+  token without letting the Keychain ask the user, or a prompt the user refuses
+  comes back at every due check.
 - **Limit updates to one network with `networkPolicy`.** While the Mac is on that
   network, save `.designated(try await network.currentBinding())`. Call it only
   after your network callback has run once: before that, it throws even on a good
