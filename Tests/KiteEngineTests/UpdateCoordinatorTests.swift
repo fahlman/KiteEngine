@@ -332,7 +332,7 @@ import KiteEngine
         for await _ in listing { break }
         // cancel() returns once the pass has ended and saved its status.
         await coordinator.cancel()
-        #expect(try await check.value.kind == .interrupted)
+        #expect(try await check.value.ending == .interrupted)
         #expect(try pass.store.status().outcomes.map(\.result) == [.notCompleted(.cancelled), .notCompleted(.cancelled)])
         #expect(await pass.services.patches == 0)
     }
