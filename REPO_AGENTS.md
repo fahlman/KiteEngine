@@ -169,10 +169,9 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
 **Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
 macOS 27.3 and Xcode 27.3, so the local commands are required.
 
-Before builds and tests, reread the shared reservation list,
-[fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
-and check for automatic jobs. Record every attempt, with its exact revision, in
-its issue or PR.
+Before builds and tests, reread the shared-Mac reservation list, which the
+installed measurements guide names, and check for automatic jobs. Record every
+attempt, with its exact revision, in its issue or PR.
 
 **Load on the shared Mac.** Every check here is light. None measures speed, so
 none needs the Mac to itself, and each takes seconds to a few minutes. They
