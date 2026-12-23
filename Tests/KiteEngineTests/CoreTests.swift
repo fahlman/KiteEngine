@@ -13,6 +13,21 @@ import Testing
         var duplicate = configuration; duplicate.records = [record(), record()]
         #expect(throws: DDNSError.self) { try duplicate.validated() }
     }
+    /// A new installation reads its settings many times before the first save. A
+    /// host that reloads them, in either process, mustn't see that as an edit.
+    @Test func unsavedSettingsReadAsOneValue() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let unsaved = try store.configuration()
+        #expect(try store.configuration() == unsaved)
+        // The app and the helper are separate processes, so the revision is fixed.
+        #expect(unsaved.revision.uuidString == "00000000-0000-0000-0000-000000000000")
+        #expect(unsaved.records.isEmpty && !unsaved.backgroundUpdatesRequested)
+        var saved = unsaved; saved.revision = UUID()
+        try store.save(saved)
+        #expect(try store.configuration() == saved)
+    }
     @Test func namesAndIDNA() throws {
         #expect(try DNSName.normalize("HOME.Example.COM.") == "home.example.com")
         #expect(try DNSName.normalize("bücher.example") == "xn--bcher-kva.example")
@@ -32,8 +47,15 @@ import Testing
         config.schemaVersion = 99
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         let future = try encoder.encode(config); try future.write(to: url)
-        #expect(throws: DDNSError.self) { try store.configuration() }
+        #expect(throws: DDNSError.unsupportedSchema) { try store.configuration() }
         #expect(try Data(contentsOf: url) == future)
+        // A newer version may also have changed the fields this one would read.
+        let changed: [String: Any] = ["schemaVersion": 2, "records": "elsewhere"]
+        try PropertyListSerialization.data(fromPropertyList: changed, format: .binary, options: 0).write(to: url)
+        #expect(throws: DDNSError.unsupportedSchema) { try store.configuration() }
+        // Settings with no version are damaged, not newer.
+        try PropertyListSerialization.data(fromPropertyList: ["records": [Any]()], format: .binary, options: 0).write(to: url)
+        #expect(throws: DDNSError.storage) { try store.configuration() }
     }
     @Test func designatedNetworkPersistsAndNeedsARouter() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

@@ -55,9 +55,8 @@ public enum PassResult: Sendable {
 
     /// The saved configuration this check read under the lock. The status is
     /// judged against it, and so is the next check's timing, never against a
-    /// later read: a host's own copy can be older than the store's, and a new
-    /// installation's unsaved settings get a new revision at each read
-    /// (Codex-F6 and Codex-F7 on fahlman/Kite#19).
+    /// later read: a host's own copy can be older than the store's
+    /// (Codex-F6 on fahlman/Kite#19).
     public var configuration: Configuration {
         switch self {
         case .completed(_, let configuration), .skipped(_, _, let configuration), .coolingDown(_, _, let configuration),
