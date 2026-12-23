@@ -279,6 +279,45 @@ import Testing
     }
 }
 
+// `Dependencies.timeLimit` is internal, so this lives here too.
+@Suite struct PassTimeLimitTests {
+    /// A pass that runs out of time saves that as its reason, and returns it as
+    /// interrupted, so a pending network change stays pending. Here its only
+    /// record's request is the one stopped, which must not count as a failed
+    /// connection.
+    @Test func passOutOfTimeIsInterrupted() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var configuration = Configuration(); configuration.records = [record()]
+        try store.save(configuration)
+        var dependencies = UpdateCoordinator.Dependencies(token: { "fixture" }, transport: { SilentTransport() })
+        dependencies.timeLimit = .milliseconds(500)
+        let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
+        let result = try await coordinator.check()
+        #expect(result.kind == .interrupted)
+        #expect(result.status.summary == .stopped(.timeout))
+        let saved = try store.status()
+        #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])
+    }
+
+    /// Gives an address, but Cloudflare never answers. That request ends only when
+    /// its pass is cancelled, and with the error URLSession gives then.
+    private struct SilentTransport: HTTPTransport {
+        func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
+            guard request.url?.host() == "api.cloudflare.com" else { return HTTPResponse(data: Data("8.8.8.8".utf8)) }
+            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+            throw DDNSError.invalidResponse
+        }
+    }
+    /// Always eligible, and never changes.
+    private struct AnyNetwork: NetworkEligibility {
+        private let generation = UUID()
+        func context(policy: NetworkPolicy, types: Set<RecordType>) -> UUID { generation }
+        func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) {}
+    }
+}
+
 @Suite struct ProcessLockTests {
     @Test func anotherProcessCannotEnterAndCrashReleasesLock() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
