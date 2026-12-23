@@ -464,10 +464,9 @@ import KiteEngine
         let coordinator = pass.coordinator()
         let check = Task { try await coordinator.check() }
         for await _ in listing { break }
-        // cancel() returns once the pass has ended and saved its status. The check
-        // itself may end with the cancellation error, as the app's checks do.
+        // cancel() returns once the pass has ended and saved its status.
         await coordinator.cancel()
-        _ = try? await check.value
+        #expect(try await check.value.ending == .interrupted)
         #expect(try pass.store.status().outcomes.map(\.result) == [.notCompleted(.cancelled), .notCompleted(.cancelled)])
         #expect(await pass.services.patches == 0)
     }

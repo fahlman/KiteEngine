@@ -33,6 +33,12 @@ macOS 27.3 or later on Apple silicon, built with Xcode 27.3. The package has
 no dependencies. In a sandboxed app, the engine needs outgoing network access
 (`com.apple.security.network.client`).
 
+To limit updates to a designated network, your app also needs the Network
+Topology Observation capability
+(`com.apple.developer.networking.topology-observation`). Without it, macOS hides
+the router's hardware address, so no network can be recognized and every check
+is held back. A limit you never turn on needs nothing.
+
 ## Using it
 
 Add the package pinned to an exact commit:
@@ -200,8 +206,9 @@ The example keeps the engine's rules for your app:
   network, save `.designated(try await network.currentBinding())`. Call it only
   after your network callback has run once: before that, it throws even on a good
   network. The engine knows the network by its interface and its router's hardware
-  address, so it needs an IPv4 router. On any other network, checks change
-  nothing and the status says why, such as
+  address, so it needs an IPv4 router and the capability under
+  [Requirements](#requirements). On any other network, checks change nothing and
+  the status says why, such as
   `.stopped(.paused(.awayFromDesignatedNetwork))`.
 - **Test the token with `testToken()`.** The coordinator reads each saved record
   and changes nothing. It holds the run lock and keeps to the server's limits, as
