@@ -14,15 +14,30 @@ import KiteEngine
         }
     }
 
-    /// A designated network that isn't the current one holds checks back. Without a
-    /// connection, this Mac is offline instead, and the test shows only that.
+    /// On Wi-Fi or Ethernet, the connection isn't ambiguous, however often macOS
+    /// lists its interface. Whether the router can be identified depends on what
+    /// macOS shows this process, and without a connection there's nothing to test.
+    @Test func currentInterfaceIsNotAmbiguous() async throws {
+        let observer = NetworkObserver()
+        let (changes, change) = AsyncStream.makeStream(of: Void.self)
+        var heard = changes.makeAsyncIterator()
+        await observer.start { change.yield() }
+        await heard.next()
+        do { _ = try await observer.currentBinding(types: [.A]) } catch {
+            #expect(error as? DDNSError != .paused(.ambiguousConnection))
+        }
+    }
+
+    /// With a designated network, a pass needs to know the current one. The reason
+    /// it's refused depends on what macOS shows this process, so the comparison
+    /// itself is tested apart, in `onlyTheDesignatedNetworkIsAllowed`.
     @Test func anotherNetworkThanTheDesignatedOneIsRefused() async {
         let observer = NetworkObserver()
         let (changes, change) = AsyncStream.makeStream(of: Void.self)
         var heard = changes.makeAsyncIterator()
         await observer.start { change.yield() }
         await heard.next()
-        let elsewhere = NetworkBinding(kind: .ethernet, interface: "none0", routerHardwareAddress: "02:00:00:00:00:00")
+        let elsewhere = NetworkBinding(kind: .ethernet, interface: "none0", routerHardwareAddress: "02:00:00:00:00:01")
         await #expect(throws: DDNSError.self) {
             try await observer.context(policy: .designated(elsewhere), types: [.A])
         }
