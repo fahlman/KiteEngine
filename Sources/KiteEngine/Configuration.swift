@@ -58,6 +58,13 @@ public struct NetworkBinding: Codable, Equatable, Sendable {
 public enum NetworkPolicy: Codable, Equatable, Sendable {
     case followCurrent
     case designated(NetworkBinding)
+
+    /// Refuses every network but the designated one. `current` is read only when
+    /// there's one to compare it with.
+    func check(_ current: @autoclosure () throws -> NetworkBinding) throws {
+        guard case .designated(let saved) = self else { return }
+        guard try current() == saved else { throw DDNSError.paused(.awayFromDesignatedNetwork) }
+    }
 }
 
 public struct Configuration: Codable, Equatable, Sendable {
