@@ -171,6 +171,57 @@ import KiteEngine
         #expect(await pass.services.patches == 1)
     }
 
+    /// A token can be limited to some of the user's zones. The records in the
+    /// others are still updated, and the next scheduled check runs.
+    @Test func refusedZoneDoesNotStopTheOthers() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        configuration.records.append(record(name: "three.example.com")) // in the first record's zone
+        try pass.store.save(configuration)
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 403))
+        let result = try await pass.coordinator().check()
+        #expect(result.kind == .completed && result.status.blockedRevision == nil)
+        #expect(result.status.outcomes.map(\.result) == [.failed(.authentication), .updated, .failed(.authentication)])
+        #expect(result.status.summary == .needAttention(failed: 2, of: 3))
+        // The zone that refused isn't asked again in this pass.
+        #expect(await pass.services.listedNames == [one, two])
+
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.lastCheck == later)
+    }
+
+    /// Once every zone has refused the token, only an edit or a manual check can help.
+    @Test func tokenRefusedInEveryZoneStopsScheduledChecks() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        try pass.store.save(configuration)
+        for name in [one, two] { await pass.services.answer(name, with: HTTPResponse(data: Data(), status: 401)) }
+        let status = try await pass.coordinator().check().status
+        #expect(status.summary == .stopped(.authentication) && status.blockedRevision == configuration.revision)
+        #expect(status.outcomes.map(\.result) == [.failed(.authentication), .failed(.authentication)])
+    }
+
+    /// A zone whose only record has no address to write is still asked, so a
+    /// rejected token stops scheduled checks there too. One that doesn't refuse
+    /// the token keeps them going: its address may only be missing for now.
+    @Test(arguments: [true, false])
+    func zoneWithoutAnAddressIsStillAsked(_ refuses: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        configuration.records[1].type = .AAAA // the fake address service has no IPv6 address
+        try pass.store.save(configuration)
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
+        await pass.services.answer(two, with: refuses ? HTTPResponse(data: Data(), status: 401) : emptyList())
+        let status = try await pass.coordinator().check().status
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(status.blockedRevision == (refuses ? configuration.revision : nil))
+        #expect(status.summary == (refuses ? .stopped(.authentication) : .needAttention(failed: 2, of: 2)))
+        #expect(await pass.services.patches == 0)
+    }
+
     @Test func eachConfirmedWriteIsSavedBeforeTheNextRecord() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         let saved = Recorder<[RecordOutcome.Kind]>()
@@ -315,6 +366,18 @@ import KiteEngine
         #expect(status.summary == .stopped(.paused(.offline)))
         #expect(status.outcomes.map(\.result) == [.notCompleted(.paused(.offline)), .notCompleted(.paused(.offline))])
         #expect(status.blockedRevision == nil)
+    }
+
+    /// A network that stops being eligible during a pass stops it too. That isn't
+    /// a failure of each record left.
+    @Test func ineligibleNetworkStopsARunningPass() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let network = pass.network
+        await pass.services.whenListing { _ in await network.pause() }
+        let status = try await pass.coordinator().check().status
+        #expect(status.summary == .stopped(.paused(.offline)))
+        #expect(status.outcomes.map(\.result) == [.failed(.paused(.offline)), .notCompleted(.paused(.offline))])
+        #expect(await pass.services.patches == 0)
     }
 
     /// Codex-F2 on fahlman/Kite#19: a check from a task that was cancelled
@@ -973,6 +1036,7 @@ private actor TestNetwork: NetworkEligibility {
     }
     func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) throws {
         if changed || expected != generation { throw DDNSError.networkChanged }
+        if paused { throw DDNSError.paused(.offline) }
     }
 }
 
