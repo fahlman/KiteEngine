@@ -139,8 +139,9 @@ struct CheckSchedulerTests {
 
     /// App path 4 and the helper's manual check: a newer check replaces the
     /// running one rather than being dropped, and only the newer one's result
-    /// decides what comes next. The replaced check's result comes first, as it
-    /// does from the coordinator, where the manual check joins the running pass.
+    /// decides what comes next or could be shown. The replaced check's result
+    /// comes first, as it does from the coordinator, where the manual check joins
+    /// the running pass.
     @Test func manualCheckReplacesTheRunningOne() async {
         let harness = SchedulerHarness(), scheduler = harness.makeScheduler()
         defer { harness.close(scheduler) }
@@ -157,12 +158,31 @@ struct CheckSchedulerTests {
         // The manual check fails, so the change stays pending.
         harness.failCheck(DDNSError.busy)
         await manual.value
+        #expect(harness.shown.isEmpty)
         #expect(await harness.next() == .waiting(CheckScheduler.pendingRetry))
         harness.fire()
         #expect(await harness.next() == .checking(manual: false, fresh: true))
         harness.failCheck(DDNSError.busy)
         #expect(await harness.next() == .waiting(CheckScheduler.pendingRetry))
         #expect(scheduler.changePending)
+    }
+
+    /// A request the host makes when it's shown a result decides what comes next,
+    /// and the pass that result is from still settles the network change.
+    @Test func requestMadeWhileShowingAResultPlansTheNextCheck() async {
+        let harness = SchedulerHarness(), scheduler = harness.makeScheduler()
+        defer { harness.close(scheduler) }
+        harness.whenShown = { [weak scheduler] in scheduler?.schedule(after: 7) }
+        await scheduler.networkChanged()
+        #expect(await harness.next() == .cancellingPass)
+        #expect(await harness.next() == .waiting(1))
+        harness.fire()
+        #expect(await harness.next() == .checking(manual: false, fresh: true))
+        harness.finishCheck(.checked(.completed(UpdateStatus())))
+        // Had the check still planned its own next one, that wait would come here.
+        #expect(await harness.next() == .waiting(7))
+        #expect(harness.shown == [.completed])
+        #expect(!scheduler.changePending)
     }
 
     /// A server cooldown keeps the change pending, and its check comes when the
@@ -396,6 +416,10 @@ final class SchedulerHarness {
     /// The time the scheduler reads. It moves only when a wait ends or the
     /// test moves it.
     private(set) var now: Date
+    /// The results the scheduler gave its host to show, in order.
+    private(set) var shown: [PassResult.Kind] = []
+    /// What the host does each time it shows one.
+    var whenShown: (@MainActor () -> Void)?
     private let holdsCancellations: Bool
     private var events: [Event] = []
     private var listener: CheckedContinuation<Event, Never>?
@@ -432,7 +456,19 @@ final class SchedulerHarness {
                 self.record(.cancellingPass)
                 if let cancelPass { await cancelPass() } else { await self.cancelPass() }
             },
+            onResult: { self.show($0) },
             minimumDelay: minimumDelay,
+            sleep: { seconds in try await self.wait(seconds) },
+            now: { self.now })
+    }
+    /// A scheduler that runs `coordinator`'s checks itself, with this harness's
+    /// clock, waits and delays. Its waits and results are recorded, but not its
+    /// checks and cancellations, which go straight to the coordinator.
+    func makeScheduler(running coordinator: UpdateCoordinator) -> CheckScheduler {
+        CheckScheduler(
+            coordinator: coordinator,
+            delay: { outcome in outcome == nil ? Self.failureDelay : Self.ordinaryDelay },
+            onResult: { self.show($0) },
             sleep: { seconds in try await self.wait(seconds) },
             now: { self.now })
     }
@@ -476,6 +512,10 @@ final class SchedulerHarness {
         cancellations = []
     }
 
+    private func show(_ result: PassResult) {
+        shown.append(result.kind)
+        whenShown?()
+    }
     private func record(_ event: Event) {
         if let listener { self.listener = nil; listener.resume(returning: event) } else { events.append(event) }
     }
