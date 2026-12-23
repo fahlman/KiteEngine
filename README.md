@@ -33,11 +33,13 @@ macOS 27.3 or later on Apple silicon, built with Xcode 27.3. The package has
 no dependencies. In a sandboxed app, the engine needs outgoing network access
 (`com.apple.security.network.client`).
 
-To limit updates to a designated network, your app also needs the Network
+To limit updates to a designated network, every process that runs checks or
+reads the current network, a background helper included, also needs the Network
 Topology Observation capability
-(`com.apple.developer.networking.topology-observation`). Without it, macOS hides
-the router's hardware address, so no network can be recognized and every check
-is held back. A limit you never turn on needs nothing.
+(`com.apple.developer.networking.topology-observation`). It's a restricted
+entitlement, so each of them needs a provisioning profile that grants it. Without
+the capability, macOS hides the router's hardware address, so no network can be
+recognized and every check is held back. A limit you never turn on needs nothing.
 
 ## Using it
 
