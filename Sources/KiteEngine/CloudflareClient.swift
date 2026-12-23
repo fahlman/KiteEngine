@@ -107,6 +107,23 @@ public struct CloudflareClient: Sendable {
               try DNSName.normalize(record.name) == config.name, record.type == config.type.rawValue,
               recordID == nil || recordID == record.id else { throw DDNSError.identityChanged }
     }
+    /// Only Cloudflare's own answer says that it rejected the token, so this
+    /// rule lives here and not with the answers any service can give. It answers
+    /// 401 or 403, or 400 for a token it can't read, such as one cut short:
+    /// "Invalid request headers" (6003) or "Authentication failed" (9106).
+    private func validateToken(_ response: HTTPResponse) throws {
+        struct Failure: Decodable {
+            struct Problem: Decodable { var code: Int }
+            var errors: [Problem]
+        }
+        switch response.status {
+        case 401, 403: throw DDNSError.authentication
+        case 400:
+            let failure = try? JSONDecoder().decode(Failure.self, from: response.data)
+            if failure?.errors.contains(where: { [6003, 9106].contains($0.code) }) == true { throw DDNSError.authentication }
+        default: break
+        }
+    }
     private func request<T: Decodable>(path: String, method: String = "GET", body: Data? = nil,
                                        query: [URLQueryItem] = [], context: PassContext) async throws -> Envelope<T> {
         var url = URLComponents(string: "https://api.cloudflare.com/client/v4/\(path)")!
@@ -118,6 +135,7 @@ public struct CloudflareClient: Sendable {
             try await context.check()
             do {
                 let response = try await transport.send(request, limit: 1_048_576)
+                try validateToken(response)
                 try validateHTTP(response)
                 let envelope: Envelope<T>
                 do { envelope = try JSONDecoder().decode(Envelope<T>.self, from: response.data) }
