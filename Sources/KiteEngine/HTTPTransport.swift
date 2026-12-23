@@ -32,14 +32,21 @@ public final class SystemHTTPTransport: HTTPTransport {
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
+    /// An answer longer than `limit` isn't one the engine asked for. An error's
+    /// page can be longer than the answer would have been, though, and its status
+    /// and `Retry-After` still count, so its body is cut off at `limit` instead.
     public func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
         let (bytes, response) = try await session.bytes(for: request)
-        guard let response = response as? HTTPURLResponse,
-              response.expectedContentLength <= Int64(limit) else { throw DDNSError.invalidResponse }
+        guard let response = response as? HTTPURLResponse else { throw DDNSError.invalidResponse }
+        let succeeded = (200...299).contains(response.statusCode)
+        guard !succeeded || response.expectedContentLength <= Int64(limit) else { throw DDNSError.invalidResponse }
         var data = Data()
         for try await byte in bytes {
             try Task.checkCancellation()
-            guard data.count < limit else { throw DDNSError.invalidResponse }
+            guard data.count < limit else {
+                if succeeded { throw DDNSError.invalidResponse }
+                bytes.task.cancel(); break
+            }
             data.append(byte)
         }
         return HTTPResponse(data: data, status: response.statusCode,
