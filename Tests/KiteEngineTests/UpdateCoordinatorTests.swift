@@ -35,6 +35,30 @@ import KiteEngine
         }
     }
 
+    /// Only records the user turned on are updated. One that's off isn't even read.
+    @Test func disabledRecordIsLeftAlone() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.records[0].enabled = false
+        try pass.store.save(configuration)
+        let status = try await pass.coordinator().check().status
+        #expect(status.outcomes.map(\.id) == [configuration.records[1].id])
+        #expect(status.summary == .allMatch && status.lastSuccessfulCheck == pass.now)
+        #expect(await pass.services.listedNames == [two])
+    }
+
+    /// With dry run on, a pass reads the records and says what it would change,
+    /// but changes nothing and reports no update.
+    @Test func dryRunPassWritesNothing() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.dryRun = true
+        try pass.store.save(configuration)
+        let status = try await pass.coordinator().check().status
+        #expect(status.outcomes.map(\.result) == [.preview, .preview])
+        #expect(status.summary == .previewComplete && status.lastUpdate == nil)
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(await pass.services.patches == 0)
+    }
+
     @Test func cooldownStopsScheduledAndManualChecks() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         var status = UpdateStatus(); status.cooldownUntil = pass.now.addingTimeInterval(3_600)
