@@ -421,6 +421,9 @@ import Testing
         #expect(result.status.summary == .stopped(.timeout))
         let saved = try store.status()
         #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])
+        // The interval follows, so a slow server doesn't get one pass after another.
+        let due = try #require(saved.nextDue), checked = try #require(saved.lastCheck)
+        #expect(due > checked)
     }
 
     /// Gives an address, but Cloudflare never answers. That request ends only when
