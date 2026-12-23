@@ -92,6 +92,19 @@ extension PassContext {
         config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
         #expect(throws: DDNSError.self) { try config.validated() }
     }
+    /// The connection, the interface and the router must all match.
+    @Test func onlyTheDesignatedNetworkIsAllowed() throws {
+        let home = NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff")
+        var otherKind = home, otherInterface = home, otherRouter = home
+        otherKind.kind = .ethernet; otherInterface.interface = "en1"; otherRouter.routerHardwareAddress = "aa:bb:cc:dd:ee:00"
+        try NetworkPolicy.designated(home).check(home)
+        for elsewhere in [otherKind, otherInterface, otherRouter] {
+            #expect(throws: DDNSError.paused(.awayFromDesignatedNetwork)) { try NetworkPolicy.designated(home).check(elsewhere) }
+        }
+        // Without a designated network, the current one isn't looked up at all.
+        func unknown() throws -> NetworkBinding { throw DDNSError.paused(.unidentifiedRouter) }
+        try NetworkPolicy.followCurrent.check(unknown())
+    }
     enum Unreadable: CaseIterable, Sendable { case newerSettings, damagedSettings, newerStatus }
     /// Settings that a host couldn't load are never saved over, and nor are good
     /// ones beside a status it couldn't load, since it may have shown neither.
@@ -433,6 +446,9 @@ extension PassContext {
         #expect(result.status.summary == .stopped(.timeout))
         let saved = try store.status()
         #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])
+        // The interval follows, so a slow server doesn't get one pass after another.
+        let due = try #require(saved.nextDue), checked = try #require(saved.lastCheck)
+        #expect(due > checked)
     }
 
     /// Gives an address, but Cloudflare never answers. That request ends only when

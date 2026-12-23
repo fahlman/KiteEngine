@@ -329,12 +329,35 @@ import KiteEngine
         let coordinator = pass.coordinator()
         let check = Task { try await coordinator.check() }
         for await _ in listing { break }
-        // cancel() returns once the pass has ended and saved its status. The check
-        // itself may end with the cancellation error, as the app's checks do.
+        // cancel() returns once the pass has ended and saved its status.
         await coordinator.cancel()
-        _ = try? await check.value
+        #expect(try await check.value.ending == .interrupted)
         #expect(try pass.store.status().outcomes.map(\.result) == [.notCompleted(.cancelled), .notCompleted(.cancelled)])
         #expect(await pass.services.patches == 0)
+    }
+
+    /// Settings that didn't change, as when the save that stopped a pass then
+    /// failed, still get a check as soon as the host plans one, not an interval later.
+    @Test func cancelledPassLeavesTheNextCheckDue() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            try await Task.sleep(for: .seconds(600))
+        }
+        let coordinator = pass.coordinator()
+        let check = Task { try await coordinator.check() }
+        for await _ in listing { break }
+        await coordinator.cancel()
+        _ = try? await check.value
+        #expect(try pass.store.status().summary == .stopped(.cancelled))
+
+        await pass.services.whenListing { _ in }
+        let next = try await coordinator.check()
+        #expect(next.status.summary == .allMatch)
+        #expect(await pass.services.discoveries == 2)
+        // A pass that completed is followed by the interval, as before.
+        #expect(next.status.nextDue == pass.now.addingTimeInterval(Double(pass.configuration.updateIntervalSeconds)))
     }
 
     /// URLSession ends a cancelled request with `URLError.cancelled`, not

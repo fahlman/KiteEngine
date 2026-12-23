@@ -310,6 +310,10 @@ public actor UpdateCoordinator {
             let ranOut = error is CancellationError && ContinuousClock.now >= deadline
             let reason = ranOut ? DDNSError.timeout : DDNSError(error)
             status.summary = .stopped(reason)
+            // The host stopped this pass, so the next check may run as soon as the host
+            // wants one. A pass that ran out of time waits for the interval as usual,
+            // or a slow server would get one pass after another.
+            if reason == .cancelled { status.nextDue = now }
             let finished = Set(status.outcomes.map(\.id))
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
                 RecordOutcome(id: $0.id, result: .notCompleted(reason))
