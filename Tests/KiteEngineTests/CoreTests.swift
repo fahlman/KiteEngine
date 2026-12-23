@@ -182,6 +182,13 @@ import Testing
         #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(requests.first?.url?.host() == "api.ipify.org")
     }
+    /// Name lookup can fail for a moment after the network changes.
+    @Test func failedNameLookupIsRetried() async throws {
+        let http = FixtureTransport([.failure(URLError(.cannotFindHost)), .success(HTTPResponse(data: Data("1.1.1.1".utf8)))])
+        let result = try await IPDiscovery(transport: http).address(for: .A, context: PassContext())
+        #expect(result.text == "1.1.1.1")
+        #expect(await http.requests.count == 2)
+    }
 }
 
 @Suite struct CloudflareTests {
