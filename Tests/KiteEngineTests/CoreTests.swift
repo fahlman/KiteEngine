@@ -68,6 +68,27 @@ import Testing
         config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
         #expect(throws: DDNSError.self) { try config.validated() }
     }
+    enum Unreadable: CaseIterable, Sendable { case newerSettings, damagedSettings, newerStatus }
+    /// Settings that a host couldn't load are never saved over, and nor are good
+    /// ones beside a status it couldn't load, since it may have shown neither.
+    @Test(arguments: Unreadable.allCases) func settingsThatCannotBeLoadedAreKept(_ file: Unreadable) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var config = Configuration(); config.records = [record()]
+        try store.save(config)
+        let settings = directory.appending(path: "Configuration.plist"), encoder = PropertyListEncoder()
+        switch file {
+        case .newerSettings: config.schemaVersion += 1; try encoder.encode(config).write(to: settings)
+        case .damagedSettings: try Data("not settings".utf8).write(to: settings)
+        case .newerStatus:
+            var status = UpdateStatus(); status.schemaVersion += 1
+            try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
+        }
+        let saved = try Data(contentsOf: settings)
+        #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) { try store.save(Configuration()) }
+        #expect(try Data(contentsOf: settings) == saved)
+    }
     @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

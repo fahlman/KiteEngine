@@ -54,7 +54,15 @@ public struct SharedStore: Sendable {
         var cooldownUntil: Date?
         var blockedRevision: UUID?
     }
-    public func save(_ configuration: Configuration) throws { try write(configuration.validated(), "Configuration.plist") }
+    /// Saves edited settings. It reads the saved settings and status first, and
+    /// changes nothing if either can't be read: a host that couldn't load them,
+    /// such as a newer version's, can't replace them with its own defaults
+    /// (fahlman/Kite#27). Hold `lock()` from reading the settings to saving them.
+    public func save(_ configuration: Configuration) throws {
+        _ = try self.configuration()
+        _ = try status()
+        try write(configuration.validated(), "Configuration.plist")
+    }
     public func save(_ status: UpdateStatus) throws { try write(status, "Status.plist") }
     private struct SchemaVersion: Decodable { var schemaVersion: Int }
     private func read(_ name: String) throws -> Data? {
