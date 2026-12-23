@@ -205,8 +205,9 @@ The example keeps the engine's rules for your app:
   network, save `.designated(try await network.currentBinding())`. Call it only
   after your network callback has run once: before that, it throws even on a good
   network. The engine knows the network by its interface and its router's hardware
-  address, so it needs an IPv4 router. On any other network, checks change
-  nothing and the status says why, such as
+  address, so it needs an IPv4 router and the capability under
+  [Requirements](#requirements). On any other network, checks change nothing and
+  the status says why, such as
   `.stopped(.paused(.awayFromDesignatedNetwork))`.
 - **Test the token with `testToken()`.** The coordinator reads each saved record
   and changes nothing. It holds the run lock and keeps to the server's limits, as
