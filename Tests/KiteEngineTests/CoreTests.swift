@@ -57,6 +57,20 @@ import Testing
         try PropertyListSerialization.data(fromPropertyList: ["records": [Any]()], format: .binary, options: 0).write(to: url)
         #expect(throws: DDNSError.storage) { try store.configuration() }
     }
+    /// A host shows `.storage` as a problem with the saved settings. The file
+    /// system's own error would reach it as `.unexpected`.
+    @Test func failedSavesAreStorageProblems() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        // Both files can still be read, as not saved yet, so only the writes fail.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        #expect(throws: DDNSError.storage) { try store.save(Configuration()) }
+        #expect(throws: DDNSError.storage) { try store.save(UpdateStatus()) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let file = directory.appending(path: "file"); try Data().write(to: file)
+        #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
+    }
     @Test func designatedNetworkPersistsAndNeedsARouter() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
