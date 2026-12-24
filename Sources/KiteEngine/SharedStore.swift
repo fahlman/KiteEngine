@@ -39,17 +39,18 @@ public struct SharedStore: Sendable {
     }
     /// A file from an older version saved its summary and outcomes as English sentences,
     /// which aren't read, and a damaged one can't be read whole. A status holds no settings,
-    /// so neither stops the checks; the next one replaces it. Its scheduling guards are kept,
-    /// because every check must honor them: a server cooldown, a credential or settings
-    /// block, and the due date of the settings it last checked (Codex-F1, fahlman/Kite#5).
-    /// If even those can't be read, the file reads as no status.
+    /// so neither stops the checks; the next one replaces it. Its times are kept, because
+    /// every check must honor them: a server cooldown, and the due date of the settings it
+    /// last checked (Codex-F1, fahlman/Kite#5). A credential or settings block isn't kept.
+    /// The reason for it is lost, so checks would stop and nothing could say why. The next
+    /// due check finds the reason again, or that it's gone.
+    /// If even the times can't be read, the file reads as no status.
     private func guardsOnly(_ data: Data) -> UpdateStatus {
         var status = UpdateStatus()
         guard let guards = try? decode(SchedulingGuards.self, from: data) else { return status }
         status.configurationRevision = guards.configurationRevision
         status.nextDue = guards.nextDue
         status.cooldownUntil = guards.cooldownUntil
-        status.blockedRevision = guards.blockedRevision
         return status
     }
     /// The fields that every status version so far saves with the same names and types.
@@ -57,7 +58,6 @@ public struct SharedStore: Sendable {
         var configurationRevision: UUID?
         var nextDue: Date?
         var cooldownUntil: Date?
-        var blockedRevision: UUID?
     }
     /// Runs `body` while holding the run lock, which keeps passes apart, even
     /// across processes. Read the settings, edit them and save them in one `body`,
