@@ -51,12 +51,12 @@ import KiteEngine
         if !stillRefused { await pass.services.answer(one, with: nil) }
 
         // The due date it saved still counts.
-        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().ending == .skipped(.notDue))
         let next = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
-        #expect(next.kind == .completed && next.status.summary == (stillRefused ? .stopped(.authentication) : .allMatch))
+        #expect(next.ending == .completed && next.status.summary == (stillRefused ? .stopped(.authentication) : .allMatch))
         // A reason that was found again holds the checks as usual.
         let later = try await pass.coordinator(at: pass.now.addingTimeInterval(602)).check()
-        #expect(later.kind == (stillRefused ? .skipped : .completed))
+        #expect(later.ending == (stillRefused ? .skipped(.credentialBlock) : .completed))
     }
 
     /// Only records the user turned on are updated. One that's off isn't even read.
@@ -122,7 +122,7 @@ import KiteEngine
             status.nextDue = due.map { pass.now.addingTimeInterval($0) }
             try pass.store.save(status)
             func runs(after wait: TimeInterval) async throws -> Bool {
-                try await pass.coordinator(at: pass.now.addingTimeInterval(wait)).check().kind == .completed
+                try await pass.coordinator(at: pass.now.addingTimeInterval(wait)).check().ending == .completed
             }
 
             let wait = status.scheduledDelay(configuration: settings, now: pass.now)
