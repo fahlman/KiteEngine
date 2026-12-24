@@ -199,6 +199,12 @@ The example keeps the engine's rules for your app:
   at once, after any server limit. A new installation, with no settings saved,
   waits an interval. After a check that threw, it retries after
   `CheckScheduler.pendingRetry` instead.
+- **Ask the status what holds checks back.** `UpdateStatus.hold(configuration:)`
+  says whether it's the server's limit, a credential block or the due date, and
+  when a limit or due date ends. Pass `manual: true` for what you start because
+  the user asked, such as a manual check or a token test: only the server's limit
+  holds that back. Don't compare the saved dates yourself. After the Mac's clock
+  is set back, the ones the later clock saved no longer count.
 - **Say why the token can't be read.** Your `token` closure throws
   `DDNSError.missingToken` when no token is saved. Scheduled checks then wait for
   an edit or a manual check, as they do when Cloudflare rejects the token. It
