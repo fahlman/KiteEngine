@@ -43,7 +43,7 @@ import KiteEngine
         let pass = try await PassHarness(); defer { pass.remove() }
         await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
         #expect(try await pass.coordinator().check().status.blockedRevision == pass.configuration.revision)
-        let url = pass.directory.appending(path: "Status.plist")
+        let url = pass.store.directory.appending(path: "Status.plist")
         let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), options: [], format: nil)
         var file = try #require(saved as? [String: Any])
         file["summary"] = ["stopped": ["_0": ["aLaterReason": [String: Any]()]]]
