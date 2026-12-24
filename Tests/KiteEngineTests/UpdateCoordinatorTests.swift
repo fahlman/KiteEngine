@@ -489,6 +489,53 @@ import KiteEngine
         #expect(await pass.services.discoveries == discoveries + 1)
     }
 
+    /// A scheduler given a coordinator runs it with no help from its host: an
+    /// ordinary check keeps to the due date, a fresh or a manual one doesn't, each
+    /// result reaches the host, and a network change stops the running pass.
+    @MainActor @Test func schedulerRunsItsCoordinator() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let coordinator = pass.coordinator()
+        let timers = SchedulerHarness(), scheduler = timers.makeScheduler(running: coordinator)
+        defer { timers.close(scheduler) }
+        // A completed pass makes the next check due in five minutes.
+        _ = try await coordinator.check()
+
+        scheduler.schedule(after: 1)
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        #expect(timers.shown == [.skipped])
+
+        await scheduler.networkChanged()
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        // A fresh check that was skipped would leave the change pending.
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        #expect(timers.shown == [.skipped, .completed])
+        #expect(!scheduler.changePending)
+
+        await scheduler.checkNow()
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        // Without this result, the check below would never reach Cloudflare.
+        try #require(timers.shown == [.skipped, .completed, .completed])
+
+        // Cloudflare doesn't answer the next check until its pass is cancelled.
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            try await Task.sleep(for: .seconds(600))
+        }
+        let manual = Task { await scheduler.checkNow() }
+        for await _ in listing { break }
+        await scheduler.networkChanged()
+        // The pass had ended, and saved why, before that returned.
+        #expect(try pass.store.status().summary == .stopped(.cancelled))
+        await coordinator.cancel()
+        await manual.value
+        // The check was replaced, so its result isn't shown.
+        #expect(timers.shown.count == 3)
+    }
+
     enum Hold: CaseIterable, Sendable { case credentialBlock, cooldown }
 
     /// Codex-F3 on fahlman/Kite#19: a manual check that comes while a scheduled

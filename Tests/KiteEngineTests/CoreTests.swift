@@ -468,7 +468,7 @@ import Testing
         let holder = Bundle(for: TestBundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "KiteEngineTestLockHolder")
         let process = Process(); let output = Pipe(); let input = Pipe()
         process.executableURL = holder
-        process.arguments = [directory.appending(path: "Run.lock").path]
+        process.arguments = [directory.path]
         process.standardOutput = output; process.standardInput = input
         try process.run()
         defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
