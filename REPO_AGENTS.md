@@ -169,10 +169,9 @@ A fresh worktree has no `.build/` yet, so it can skip `swift package clean`.
 **Automated GitHub checks:** none. On 2026-12-16 no GitHub-hosted runner had
 macOS 27.3 and Xcode 27.3, so the local commands are required.
 
-Before builds and tests, reread the shared reservation list,
-[fahlman/AgentGuidelines#22](https://github.com/fahlman/AgentGuidelines/issues/22),
-and check for automatic jobs. Record every attempt, with its exact revision, in
-its issue or PR.
+Before builds and tests, reread the shared-Mac reservation list, which the
+installed measurements guide names, and check for automatic jobs. Record every
+attempt, with its exact revision, in its issue or PR.
 
 **Load on the shared Mac.** Every check here is light. None measures speed, so
 none needs the Mac to itself, and each takes seconds to a few minutes. They
@@ -186,7 +185,7 @@ The package is one module. Each file owns one area:
 | File | Owns |
 | --- | --- |
 | `Configuration.swift` | Settings, their validation, DNS name normalization, and the typed reasons (`DDNSError`) |
-| `Status.swift` | The saved status, each record's outcome, and when the next check is due |
+| `Status.swift` | The saved status, each record's outcome, and what holds the next check back, and until when |
 | `SharedStore.swift` | Settings and status in the host's folder, and the cross-process lock that every save needs |
 | `CloudflareClient.swift` | Cloudflare requests: finding the one matching record, which also tests the token, and changing its content |
 | `HTTPTransport.swift` | Web requests (redirects refused), a pass's deadline and retries, and public address discovery |

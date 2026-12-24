@@ -187,15 +187,17 @@ public actor UpdateCoordinator {
         try await store.withLock { try await readEveryRecord(in: $0) }
     }
     private func readEveryRecord(in locked: LockedStore) async throws -> Int {
-        let records = try store.configuration().records
+        let config = try store.configuration()
         var status = try store.status()
         let now = dependencies.now()
-        status.dropTimesFromLaterClock(now: now)
-        if let until = status.serverLimit(now: now) { throw DDNSError.rateLimited(until) }
+        // Like a manual check, only the server's limit holds a test back.
+        if case .serverLimit(let until)? = status.hold(configuration: config, manual: true, now: now) {
+            throw DDNSError.rateLimited(until)
+        }
         let client = CloudflareClient(token: try dependencies.token(), transport: dependencies.transport())
         let context = PassContext(deadline: .now.advanced(by: dependencies.timeLimit), validate: {})
         do {
-            for record in records { try await client.checkRecordAccess(record, context: context) }
+            for record in config.records { try await client.checkRecordAccess(record, context: context) }
         } catch {
             if case .rateLimited(let until) = error as? DDNSError {
                 status.limit(until: until, now: now)
@@ -205,7 +207,7 @@ public actor UpdateCoordinator {
             try Task.checkCancellation()
             throw error
         }
-        return records.count
+        return config.records.count
     }
     private func perform(in locked: LockedStore, manual: Bool, freshContext: Bool,
                          deadline: ContinuousClock.Instant) async throws -> PassResult {
@@ -215,15 +217,13 @@ public actor UpdateCoordinator {
             return PassResult(.skipped(.notOwner), status: status, configuration: config)
         }
         let now = dependencies.now()
-        status.dropTimesFromLaterClock(now: now)
-        if let until = status.serverLimit(now: now) {
-            return PassResult(.coolingDown(until: until), status: status, configuration: config)
-        }
-        if status.blockedRevision == config.revision, !manual {
-            return PassResult(.skipped(.credentialBlock), status: status, configuration: config)
-        }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now {
-            return PassResult(.skipped(.notDue), status: status, configuration: config)
+        if let hold = status.hold(configuration: config, manual: manual, fresh: freshContext, now: now) {
+            let ending: PassResult.Ending = switch hold {
+            case .serverLimit(let until): .coolingDown(until: until)
+            case .credentialBlock: .skipped(.credentialBlock)
+            case .notDue: .skipped(.notDue)
+            }
+            return PassResult(ending, status: status, configuration: config)
         }
         // Until this pass ends, the saved status stays the last one's, plus the
         // writes this one confirms.

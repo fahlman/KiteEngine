@@ -9,8 +9,9 @@ import KiteEngine
     enum OlderGuard: Sendable, CaseIterable { case none, cooldown, credentialBlock, dueDate }
 
     /// A status file from a version 1 development build still holds back a scheduled
-    /// check: only its sentences are dropped (Codex-F1 on fahlman/Kite#5). With no
-    /// guard in it, the check runs and replaces the file.
+    /// check until its times have passed (Codex-F1 on fahlman/Kite#5). Its sentences are
+    /// dropped, and so is a block, whose reason was one of them. With no time in it, the
+    /// check runs and replaces the file.
     @Test(arguments: OlderGuard.allCases)
     func olderStatusKeepsItsSchedulingGuards(_ held: OlderGuard) async throws {
         let pass = try await PassHarness(); defer { pass.remove() }
@@ -26,13 +27,36 @@ import KiteEngine
 
         _ = try await pass.coordinator().check()
         let checked = try pass.store.status()
-        if held == .none {
+        if held == .none || held == .credentialBlock {
             #expect(await !pass.services.requests.isEmpty)
             #expect(checked.lastCheck == pass.now && checked.schemaVersion == UpdateStatus.currentSchema)
         } else {
             #expect(await pass.services.requests.isEmpty)
             #expect(checked.lastCheck == nil)
         }
+    }
+
+    /// A credential block whose reason can't be read, as when a newer version saved it,
+    /// doesn't hold checks back with nothing to say why. The next due check finds the
+    /// reason again, or that it's gone.
+    @Test(arguments: [false, true]) func blockWithALostReasonIsCheckedAgain(stillRefused: Bool) async throws {
+        let pass = try await PassHarness(); defer { pass.remove() }
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
+        #expect(try await pass.coordinator().check().status.blockedRevision == pass.configuration.revision)
+        let url = pass.directory.appending(path: "Status.plist")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), options: [], format: nil)
+        var file = try #require(saved as? [String: Any])
+        file["summary"] = ["stopped": ["_0": ["aLaterReason": [String: Any]()]]]
+        try PropertyListSerialization.data(fromPropertyList: file, format: .binary, options: 0).write(to: url)
+        if !stillRefused { await pass.services.answer(one, with: nil) }
+
+        // The due date it saved still counts.
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().ending == .skipped(.notDue))
+        let next = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
+        #expect(next.ending == .completed && next.status.summary == (stillRefused ? .stopped(.authentication) : .allMatch))
+        // A reason that was found again holds the checks as usual.
+        let later = try await pass.coordinator(at: pass.now.addingTimeInterval(602)).check()
+        #expect(later.ending == (stillRefused ? .skipped(.credentialBlock) : .completed))
     }
 
     /// Only records the user turned on are updated. One that's off isn't even read.
@@ -80,6 +104,34 @@ import KiteEngine
         #expect(await pass.services.listedNames.count == first)
         _ = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
         #expect(await pass.services.listedNames.count == first + 2)
+    }
+
+    /// The scheduler waits just as long as the coordinator would hold the check
+    /// back: whatever the saved status says, a scheduled check is refused until
+    /// that wait is over, and then runs. Only a credential block outlasts it.
+    @Test(arguments: [nil, -60, 600, 7_200] as [TimeInterval?], [nil, -60, 300, 21_600] as [TimeInterval?])
+    func scheduledWaitMatchesTheDecision(limit: TimeInterval?, due: TimeInterval?) async throws {
+        for (sameSettings, blocked) in [(true, false), (false, false), (true, true), (false, true)] {
+            let pass = try await PassHarness(); defer { pass.remove() }
+            let settings = pass.configuration
+            var status = UpdateStatus()
+            status.lastCheck = pass.now.addingTimeInterval(-3_600)
+            status.configurationRevision = sameSettings ? settings.revision : UUID()
+            status.blockedRevision = blocked ? settings.revision : nil
+            status.cooldownUntil = limit.map { pass.now.addingTimeInterval($0) }
+            status.nextDue = due.map { pass.now.addingTimeInterval($0) }
+            try pass.leave(status)
+            func runs(after wait: TimeInterval) async throws -> Bool {
+                try await pass.coordinator(at: pass.now.addingTimeInterval(wait)).check().ending == .completed
+            }
+
+            let wait = status.scheduledDelay(configuration: settings, now: pass.now)
+            #expect(try await runs(after: 0) == (wait == 1), "\(status)")
+            if wait > 1 {
+                #expect(try await !runs(after: wait - 1), "\(status)")
+                #expect(try await runs(after: wait) == !blocked, "\(status)")
+            }
+        }
     }
 
     /// A Mac whose clock was ahead checks again as soon as the clock is right,
@@ -339,7 +391,7 @@ import KiteEngine
     /// Settings that didn't change, as when the save that stopped a pass then
     /// failed, still get a check as soon as the host plans one, not an interval later.
     @Test func cancelledPassLeavesTheNextCheckDue() async throws {
-        let pass = try PassHarness(); defer { pass.remove() }
+        let pass = try await PassHarness(); defer { pass.remove() }
         let (listing, started) = AsyncStream.makeStream(of: Void.self)
         await pass.services.whenListing { _ in
             started.yield()
