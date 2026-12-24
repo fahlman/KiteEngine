@@ -173,15 +173,13 @@ public actor UpdateCoordinator {
             return PassResult(.skipped(.notOwner), status: status, configuration: config)
         }
         let now = dependencies.now()
-        status.dropTimesFromLaterClock(now: now)
-        if let until = status.cooldownUntil, until > now {
-            return PassResult(.coolingDown(until: until), status: status, configuration: config)
-        }
-        if status.blockedRevision == config.revision, !manual {
-            return PassResult(.skipped(.credentialBlock), status: status, configuration: config)
-        }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now {
-            return PassResult(.skipped(.notDue), status: status, configuration: config)
+        if let hold = status.hold(configuration: config, manual: manual, fresh: freshContext, now: now) {
+            let ending: PassResult.Ending = switch hold {
+            case .serverLimit(let until): .coolingDown(until: until)
+            case .credentialBlock: .skipped(.credentialBlock)
+            case .notDue: .skipped(.notDue)
+            }
+            return PassResult(ending, status: status, configuration: config)
         }
         // Until this pass ends, the saved status stays the last one's, plus the
         // writes this one confirms.
