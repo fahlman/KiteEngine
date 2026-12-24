@@ -9,8 +9,9 @@ import KiteEngine
     enum OlderGuard: Sendable, CaseIterable { case none, cooldown, credentialBlock, dueDate }
 
     /// A status file from a version 1 development build still holds back a scheduled
-    /// check: only its sentences are dropped (Codex-F1 on fahlman/Kite#5). With no
-    /// guard in it, the check runs and replaces the file.
+    /// check until its times have passed (Codex-F1 on fahlman/Kite#5). Its sentences are
+    /// dropped, and so is a block, whose reason was one of them. With no time in it, the
+    /// check runs and replaces the file.
     @Test(arguments: OlderGuard.allCases)
     func olderStatusKeepsItsSchedulingGuards(_ held: OlderGuard) async throws {
         let pass = try PassHarness(); defer { pass.remove() }
@@ -26,13 +27,60 @@ import KiteEngine
 
         _ = try await pass.coordinator().check()
         let checked = try pass.store.status()
-        if held == .none {
+        if held == .none || held == .credentialBlock {
             #expect(await !pass.services.requests.isEmpty)
             #expect(checked.lastCheck == pass.now && checked.schemaVersion == UpdateStatus.currentSchema)
         } else {
             #expect(await pass.services.requests.isEmpty)
             #expect(checked.lastCheck == nil)
         }
+    }
+
+    /// A credential block whose reason can't be read, as when a newer version saved it,
+    /// doesn't hold checks back with nothing to say why. The next due check finds the
+    /// reason again, or that it's gone.
+    @Test(arguments: [false, true]) func blockWithALostReasonIsCheckedAgain(stillRefused: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
+        #expect(try await pass.coordinator().check().status.blockedRevision == pass.configuration.revision)
+        let url = pass.directory.appending(path: "Status.plist")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), options: [], format: nil)
+        var file = try #require(saved as? [String: Any])
+        file["summary"] = ["stopped": ["_0": ["aLaterReason": [String: Any]()]]]
+        try PropertyListSerialization.data(fromPropertyList: file, format: .binary, options: 0).write(to: url)
+        if !stillRefused { await pass.services.answer(one, with: nil) }
+
+        // The due date it saved still counts.
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+        let next = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
+        #expect(next.kind == .completed && next.status.summary == (stillRefused ? .stopped(.authentication) : .allMatch))
+        // A reason that was found again holds the checks as usual.
+        let later = try await pass.coordinator(at: pass.now.addingTimeInterval(602)).check()
+        #expect(later.kind == (stillRefused ? .skipped : .completed))
+    }
+
+    /// Only records the user turned on are updated. One that's off isn't even read.
+    @Test func disabledRecordIsLeftAlone() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.records[0].enabled = false
+        try pass.store.save(configuration)
+        let status = try await pass.coordinator().check().status
+        #expect(status.outcomes.map(\.id) == [configuration.records[1].id])
+        #expect(status.summary == .allMatch && status.lastSuccessfulCheck == pass.now)
+        #expect(await pass.services.listedNames == [two])
+    }
+
+    /// With dry run on, a pass reads the records and says what it would change,
+    /// but changes nothing and reports no update.
+    @Test func dryRunPassWritesNothing() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.dryRun = true
+        try pass.store.save(configuration)
+        let status = try await pass.coordinator().check().status
+        #expect(status.outcomes.map(\.result) == [.preview, .preview])
+        #expect(status.summary == .previewComplete && status.lastUpdate == nil)
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(await pass.services.patches == 0)
     }
 
     @Test func cooldownStopsScheduledAndManualChecks() async throws {
@@ -54,6 +102,48 @@ import KiteEngine
         #expect(await pass.services.listedNames.count == first)
         _ = try await pass.coordinator(at: pass.now.addingTimeInterval(301)).check()
         #expect(await pass.services.listedNames.count == first + 2)
+    }
+
+    /// The scheduler waits just as long as the coordinator would hold the check
+    /// back: whatever the saved status says, a scheduled check is refused until
+    /// that wait is over, and then runs. Only a credential block outlasts it.
+    @Test(arguments: [nil, -60, 600, 7_200] as [TimeInterval?], [nil, -60, 300, 21_600] as [TimeInterval?])
+    func scheduledWaitMatchesTheDecision(limit: TimeInterval?, due: TimeInterval?) async throws {
+        for (sameSettings, blocked) in [(true, false), (false, false), (true, true), (false, true)] {
+            let pass = try PassHarness(); defer { pass.remove() }
+            let settings = pass.configuration
+            var status = UpdateStatus()
+            status.lastCheck = pass.now.addingTimeInterval(-3_600)
+            status.configurationRevision = sameSettings ? settings.revision : UUID()
+            status.blockedRevision = blocked ? settings.revision : nil
+            status.cooldownUntil = limit.map { pass.now.addingTimeInterval($0) }
+            status.nextDue = due.map { pass.now.addingTimeInterval($0) }
+            try pass.store.save(status)
+            func runs(after wait: TimeInterval) async throws -> Bool {
+                try await pass.coordinator(at: pass.now.addingTimeInterval(wait)).check().kind == .completed
+            }
+
+            let wait = status.scheduledDelay(configuration: settings, now: pass.now)
+            #expect(try await runs(after: 0) == (wait == 1), "\(status)")
+            if wait > 1 {
+                #expect(try await !runs(after: wait - 1), "\(status)")
+                #expect(try await runs(after: wait) == !blocked, "\(status)")
+            }
+        }
+    }
+
+    /// A Mac whose clock was ahead checks again as soon as the clock is right,
+    /// not when it reaches the times saved while it was ahead.
+    @Test(arguments: [false, true]) func clockSetBackDoesNotStopChecks(limited: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        if limited { await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 429, retryAfter: "600")) }
+        #expect(try await pass.coordinator().check().kind == (limited ? .rateLimited : .completed))
+        await pass.services.answer(one, with: nil)
+        let corrected = pass.now.addingTimeInterval(-30 * 86_400)
+        let result = try await pass.coordinator(at: corrected).check()
+        #expect(result.kind == .completed && result.status.lastCheck == corrected)
+        // The new times count as usual.
+        #expect(try await pass.coordinator(at: corrected.addingTimeInterval(299)).check().kind == .skipped)
     }
 
     @Test(arguments: [CredentialProblem.missing, .rejected])
@@ -88,6 +178,23 @@ import KiteEngine
         #expect(try pass.store.status().lastCheck == edited)
     }
 
+    /// The address service sees no token, so its refusal says nothing about one.
+    /// Here its IPv6 host refuses: the IPv4 record is still updated, and the next
+    /// scheduled check runs.
+    @Test(arguments: [401, 403])
+    func refusedAddressRequestDoesNotBlockTheToken(status: Int) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration; configuration.records[1].type = .AAAA
+        try pass.store.save(configuration)
+        await pass.services.refuseDiscovery(at: "api6.ipify.org", with: HTTPResponse(data: Data(), status: status))
+        let refused = try await pass.coordinator().check()
+        #expect(refused.kind == .completed && refused.status.blockedRevision == nil)
+        #expect(refused.status.outcomes.map(\.result) == [.updated, .failed(.http(status))])
+
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.lastCheck == later)
+    }
+
     @Test(arguments: [ExecutorRole.helper, .app])
     func onlyTheOwnerChecks(role: ExecutorRole) async throws {
         let pass = try PassHarness(); defer { pass.remove() }
@@ -96,6 +203,22 @@ import KiteEngine
         #expect(try await pass.coordinator(role: role, owns: role == .helper).check(manual: true).kind == .skipped)
         #expect(await pass.services.requests.isEmpty)
         #expect(try pass.store.status().lastCheck == nil)
+    }
+
+    /// A Keychain that couldn't be read once doesn't stop scheduled checks for
+    /// good: the next one finds it unlocked, with no edit or manual check.
+    @Test func lockedKeychainIsTriedAgain() async throws {
+        var pass = try PassHarness(); defer { pass.remove() }
+        let locked = DDNSError.keychain(-25_308) // errSecInteractionNotAllowed
+        pass.token = { throw locked }
+        let stopped = try await pass.coordinator().check()
+        #expect(stopped.kind == .completed && stopped.status.summary == .stopped(locked))
+        #expect(await pass.services.requests.isEmpty)
+        #expect(try await pass.coordinator(at: pass.now.addingTimeInterval(299)).check().kind == .skipped)
+
+        pass.token = { "fixture" }
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.summary == .allMatch)
     }
 
     @Test func rateLimitStopsThePassAndStartsACooldown() async throws {
@@ -124,6 +247,57 @@ import KiteEngine
         #expect(await pass.services.patches == 1)
     }
 
+    /// A token can be limited to some of the user's zones. The records in the
+    /// others are still updated, and the next scheduled check runs.
+    @Test func refusedZoneDoesNotStopTheOthers() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        configuration.records.append(record(name: "three.example.com")) // in the first record's zone
+        try pass.store.save(configuration)
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 403))
+        let result = try await pass.coordinator().check()
+        #expect(result.kind == .completed && result.status.blockedRevision == nil)
+        #expect(result.status.outcomes.map(\.result) == [.failed(.authentication), .updated, .failed(.authentication)])
+        #expect(result.status.summary == .needAttention(failed: 2, of: 3))
+        // The zone that refused isn't asked again in this pass.
+        #expect(await pass.services.listedNames == [one, two])
+
+        let later = pass.now.addingTimeInterval(301)
+        #expect(try await pass.coordinator(at: later).check().status.lastCheck == later)
+    }
+
+    /// Once every zone has refused the token, only an edit or a manual check can help.
+    @Test func tokenRefusedInEveryZoneStopsScheduledChecks() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        try pass.store.save(configuration)
+        for name in [one, two] { await pass.services.answer(name, with: HTTPResponse(data: Data(), status: 401)) }
+        let status = try await pass.coordinator().check().status
+        #expect(status.summary == .stopped(.authentication) && status.blockedRevision == configuration.revision)
+        #expect(status.outcomes.map(\.result) == [.failed(.authentication), .failed(.authentication)])
+    }
+
+    /// A zone whose only record has no address to write is still asked, so a
+    /// rejected token stops scheduled checks there too. One that doesn't refuse
+    /// the token keeps them going: its address may only be missing for now.
+    @Test(arguments: [true, false])
+    func zoneWithoutAnAddressIsStillAsked(_ refuses: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        var configuration = pass.configuration
+        configuration.records[1].zoneID = String(repeating: "c", count: 32)
+        configuration.records[1].type = .AAAA // the fake address service has no IPv6 address
+        try pass.store.save(configuration)
+        await pass.services.answer(one, with: HTTPResponse(data: Data(), status: 401))
+        await pass.services.answer(two, with: refuses ? HTTPResponse(data: Data(), status: 401) : emptyList())
+        let status = try await pass.coordinator().check().status
+        #expect(await pass.services.listedNames == [one, two])
+        #expect(status.blockedRevision == (refuses ? configuration.revision : nil))
+        #expect(status.summary == (refuses ? .stopped(.authentication) : .needAttention(failed: 2, of: 2)))
+        #expect(await pass.services.patches == 0)
+    }
+
     @Test func eachConfirmedWriteIsSavedBeforeTheNextRecord() async throws {
         let pass = try PassHarness(); defer { pass.remove() }
         let saved = Recorder<[RecordOutcome.Kind]>()
@@ -133,6 +307,52 @@ import KiteEngine
         }
         _ = try await pass.coordinator().check()
         #expect(await saved.values == [[.updated]])
+    }
+
+    /// While a pass runs, and after one that never ends, the saved status is the
+    /// last finished check's, plus the writes confirmed since. A reader can't
+    /// take the running pass for finished, and a host whose process exited
+    /// midway isn't told to wait an interval for the records it didn't reach.
+    @Test func unfinishedPassIsNotSavedAsAFinishedOne() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        await pass.services.change(one, to: "1.1.1.1"); await pass.services.change(two, to: "1.1.1.1")
+        let first = try await pass.coordinator().check().status
+        #expect(first.summary == .allMatch && first.lastUpdate == nil)
+
+        await pass.services.change(one, to: "8.8.8.8")
+        let midway = Recorder<UpdateStatus>()
+        let store = pass.store
+        await pass.services.whenListing { name in
+            if name == two { await midway.record(try store.status()) }
+        }
+        let later = pass.now.addingTimeInterval(301)
+        let second = try await pass.coordinator(at: later).check().status
+        #expect(second.runID != first.runID && second.lastCheck == later)
+
+        let seen = try #require(await midway.values.first)
+        #expect(seen.runID == first.runID && seen.lastCheck == first.lastCheck && seen.nextDue == first.nextDue)
+        #expect(seen.outcomes.map(\.result) == [.updated, .unchanged])
+        #expect(seen.lastUpdate == later)
+
+        // The process exited there: the next one's scheduled check runs at once.
+        try store.save(seen)
+        #expect(try await pass.coordinator(at: later).check().kind == .completed)
+    }
+
+    /// A status that can't be saved doesn't change what happened to a record, or
+    /// keep the next one from its update. If it still can't be saved when the
+    /// pass ends, the check fails.
+    @Test(arguments: [false, true]) func failedSaveIsNotARecordsFailure(lasts: Bool) async throws {
+        let pass = try PassHarness(); defer { pass.allowSaving(true); pass.remove() }
+        await pass.services.whenListing { name in pass.allowSaving(name == two && !lasts) }
+        if lasts {
+            await #expect(throws: (any Error).self) { try await pass.coordinator().check() }
+        } else {
+            let status = try await pass.coordinator().check().status
+            #expect(status.outcomes.map(\.result) == [.updated, .updated])
+            #expect(status.summary == .allMatch)
+        }
+        #expect(await pass.services.patches == 2)
     }
 
     @Test func networkChangeStopsThePassBeforeAnyWrite() async throws {
@@ -159,12 +379,56 @@ import KiteEngine
         let coordinator = pass.coordinator()
         let check = Task { try await coordinator.check() }
         for await _ in listing { break }
-        // cancel() returns once the pass has ended and saved its status. The check
-        // itself may end with the cancellation error, as the app's checks do.
+        // cancel() returns once the pass has ended and saved its status.
         await coordinator.cancel()
-        _ = try? await check.value
+        #expect(try await check.value.kind == .interrupted)
         #expect(try pass.store.status().outcomes.map(\.result) == [.notCompleted(.cancelled), .notCompleted(.cancelled)])
         #expect(await pass.services.patches == 0)
+    }
+
+    /// Settings that didn't change, as when the save that stopped a pass then
+    /// failed, still get a check as soon as the host plans one, not an interval later.
+    @Test func cancelledPassLeavesTheNextCheckDue() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            try await Task.sleep(for: .seconds(600))
+        }
+        let coordinator = pass.coordinator()
+        let check = Task { try await coordinator.check() }
+        for await _ in listing { break }
+        await coordinator.cancel()
+        _ = try? await check.value
+        #expect(try pass.store.status().summary == .stopped(.cancelled))
+
+        await pass.services.whenListing { _ in }
+        let next = try await coordinator.check()
+        #expect(next.status.summary == .allMatch)
+        #expect(await pass.services.discoveries == 2)
+        // A pass that completed is followed by the interval, as before.
+        #expect(next.status.nextDue == pass.now.addingTimeInterval(Double(pass.configuration.updateIntervalSeconds)))
+    }
+
+    /// URLSession ends a cancelled request with `URLError.cancelled`, not
+    /// `CancellationError`. On the last record, no later step notices the
+    /// cancellation, so the pass must tell it from a failed connection.
+    @Test func cancellingTheLastRequestInterruptsThePass() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { name in
+            guard name == two else { return }
+            started.yield()
+            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+        }
+        let coordinator = pass.coordinator()
+        let check = Task { try await coordinator.check() }
+        for await _ in listing { break }
+        await coordinator.cancel()
+        _ = try? await check.value
+        let status = try pass.store.status()
+        #expect(status.summary == .stopped(.cancelled))
+        #expect(status.outcomes.map(\.result) == [.updated, .notCompleted(.cancelled)])
     }
 
     @Test func ineligibleNetworkMakesNoRequests() async throws {
@@ -178,6 +442,18 @@ import KiteEngine
         #expect(status.summary == .stopped(.paused(.offline)))
         #expect(status.outcomes.map(\.result) == [.notCompleted(.paused(.offline)), .notCompleted(.paused(.offline))])
         #expect(status.blockedRevision == nil)
+    }
+
+    /// A network that stops being eligible during a pass stops it too. That isn't
+    /// a failure of each record left.
+    @Test func ineligibleNetworkStopsARunningPass() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let network = pass.network
+        await pass.services.whenListing { _ in await network.pause() }
+        let status = try await pass.coordinator().check().status
+        #expect(status.summary == .stopped(.paused(.offline)))
+        #expect(status.outcomes.map(\.result) == [.failed(.paused(.offline)), .notCompleted(.paused(.offline))])
+        #expect(await pass.services.patches == 0)
     }
 
     /// Codex-F2 on fahlman/Kite#19: a check from a task that was cancelled
@@ -235,6 +511,53 @@ import KiteEngine
         #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
         #expect(!scheduler.changePending)
         #expect(await pass.services.discoveries == discoveries + 1)
+    }
+
+    /// A scheduler given a coordinator runs it with no help from its host: an
+    /// ordinary check keeps to the due date, a fresh or a manual one doesn't, each
+    /// result reaches the host, and a network change stops the running pass.
+    @MainActor @Test func schedulerRunsItsCoordinator() async throws {
+        let pass = try PassHarness(); defer { pass.remove() }
+        let coordinator = pass.coordinator()
+        let timers = SchedulerHarness(), scheduler = timers.makeScheduler(running: coordinator)
+        defer { timers.close(scheduler) }
+        // A completed pass makes the next check due in five minutes.
+        _ = try await coordinator.check()
+
+        scheduler.schedule(after: 1)
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        #expect(timers.shown == [.skipped])
+
+        await scheduler.networkChanged()
+        #expect(await timers.next() == .waiting(1))
+        timers.fire()
+        // A fresh check that was skipped would leave the change pending.
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        #expect(timers.shown == [.skipped, .completed])
+        #expect(!scheduler.changePending)
+
+        await scheduler.checkNow()
+        #expect(await timers.next() == .waiting(SchedulerHarness.ordinaryDelay))
+        // Without this result, the check below would never reach Cloudflare.
+        try #require(timers.shown == [.skipped, .completed, .completed])
+
+        // Cloudflare doesn't answer the next check until its pass is cancelled.
+        let (listing, started) = AsyncStream.makeStream(of: Void.self)
+        await pass.services.whenListing { _ in
+            started.yield()
+            try await Task.sleep(for: .seconds(600))
+        }
+        let manual = Task { await scheduler.checkNow() }
+        for await _ in listing { break }
+        await scheduler.networkChanged()
+        // The pass had ended, and saved why, before that returned.
+        #expect(try pass.store.status().summary == .stopped(.cancelled))
+        await coordinator.cancel()
+        await manual.value
+        // The check was replaced, so its result isn't shown.
+        #expect(timers.shown.count == 3)
     }
 
     enum Hold: CaseIterable, Sendable { case credentialBlock, cooldown }
@@ -606,10 +929,10 @@ import KiteEngine
         #expect(await pass.services.discoveries == 1)
     }
 
-    /// Codex-F7 on fahlman/Kite#19: a new installation has saved no settings,
-    /// so each read of them makes up a new revision. The app's checks pass over
-    /// no records an ordinary interval apart, with no request, rather than every
-    /// second. The first real save brings a prompt check, and its pass runs.
+    /// Codex-F7 on fahlman/Kite#19: a new installation has saved no settings.
+    /// The app's checks pass over no records an ordinary interval apart, with no
+    /// request, rather than every second. The first real save brings a prompt
+    /// check, and its pass runs.
     @MainActor @Test func newInstallationChecksAnIntervalApartUntilItsFirstSave() async throws {
         let pass = try PassHarness(saving: false); defer { pass.remove() }
         let timers = SchedulerHarness(startingAt: pass.now)
@@ -769,6 +1092,10 @@ private struct PassHarness {
                                  dependencies: .init(token: token, transport: { services }, now: { now }),
                                  ownership: ownership)
     }
+    /// Lets the store save in its folder, or not, as when the disk is full.
+    func allowSaving(_ allowed: Bool) {
+        try? FileManager.default.setAttributes([.posixPermissions: allowed ? 0o700 : 0o500], ofItemAtPath: directory.path)
+    }
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
 
@@ -779,6 +1106,7 @@ private actor FakeServices: HTTPTransport {
     private(set) var listedNames: [String] = []
     private var contents: [String: String]
     private var answers: [String: HTTPResponse] = [:]
+    private var refusals: [String: HTTPResponse] = [:]
     private var onListing: (@Sendable (String) async throws -> Void)?
 
     init(names: [String]) { contents = Dictionary(uniqueKeysWithValues: names.map { ($0, "8.8.8.8") }) }
@@ -786,15 +1114,21 @@ private actor FakeServices: HTTPTransport {
     /// Requests for the address, to ipify.
     var discoveries: Int { requests.filter { $0.url?.host() != "api.cloudflare.com" }.count }
     func remove(_ name: String) { contents[name] = nil }
+    /// Points a record at `address`, as someone else's edit would.
+    func change(_ name: String, to address: String) { contents[name] = address }
     /// Answers Cloudflare's listing for `name` with `response` instead, or as
     /// usual again if it's nil.
     func answer(_ name: String, with response: HTTPResponse?) { answers[name] = response }
+    /// Answers requests for the address at one of ipify's hosts with `response`.
+    func refuseDiscovery(at host: String, with response: HTTPResponse) { refusals[host] = response }
     /// Runs `action` whenever Cloudflare is asked to list a record, before it answers.
     func whenListing(_ action: @escaping @Sendable (String) async throws -> Void) { onListing = action }
 
     func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
         requests.append(request)
-        guard let url = request.url, url.host() == "api.cloudflare.com" else { return HTTPResponse(data: Data("1.1.1.1\n".utf8)) }
+        guard let url = request.url, url.host() == "api.cloudflare.com" else {
+            return refusals[request.url?.host() ?? ""] ?? HTTPResponse(data: Data("1.1.1.1\n".utf8))
+        }
         if request.httpMethod == "PATCH" {
             let id = url.lastPathComponent
             guard let name = contents.keys.first(where: { cloudflareID($0) == id }), let body = request.httpBody,
@@ -825,6 +1159,7 @@ private actor TestNetwork: NetworkEligibility {
     }
     func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) throws {
         if changed || expected != generation { throw DDNSError.networkChanged }
+        if paused { throw DDNSError.paused(.offline) }
     }
 }
 

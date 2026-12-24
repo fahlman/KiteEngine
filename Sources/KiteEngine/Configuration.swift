@@ -58,9 +58,18 @@ public struct NetworkBinding: Codable, Equatable, Sendable {
 public enum NetworkPolicy: Codable, Equatable, Sendable {
     case followCurrent
     case designated(NetworkBinding)
+
+    /// Refuses every network but the designated one. `current` is read only when
+    /// there's one to compare it with.
+    func check(_ current: @autoclosure () throws -> NetworkBinding) throws {
+        guard case .designated(let saved) = self else { return }
+        guard try current() == saved else { throw DDNSError.paused(.awayFromDesignatedNetwork) }
+    }
 }
 
 public struct Configuration: Codable, Equatable, Sendable {
+    /// The longest update interval, in seconds, and so the longest wait.
+    static let longestInterval: TimeInterval = 86_400
     public var schemaVersion = 1
     public var revision = UUID()
     public var updateIntervalSeconds = 300
@@ -72,7 +81,7 @@ public struct Configuration: Codable, Equatable, Sendable {
 
     public func validated() throws -> Self {
         guard schemaVersion == 1 else { throw DDNSError.unsupportedSchema }
-        guard (60...86400).contains(updateIntervalSeconds), records.count <= 100 else {
+        guard (60...Int(Self.longestInterval)).contains(updateIntervalSeconds), records.count <= 100 else {
             throw DDNSError.invalidConfiguration(.limits)
         }
         var result = self

@@ -32,14 +32,21 @@ public final class SystemHTTPTransport: HTTPTransport {
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
+    /// An answer longer than `limit` isn't one the engine asked for. An error's
+    /// page can be longer than the answer would have been, though, and its status
+    /// and `Retry-After` still count, so its body is cut off at `limit` instead.
     public func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
         let (bytes, response) = try await session.bytes(for: request)
-        guard let response = response as? HTTPURLResponse,
-              response.expectedContentLength <= Int64(limit) else { throw DDNSError.invalidResponse }
+        guard let response = response as? HTTPURLResponse else { throw DDNSError.invalidResponse }
+        let succeeded = (200...299).contains(response.statusCode)
+        guard !succeeded || response.expectedContentLength <= Int64(limit) else { throw DDNSError.invalidResponse }
         var data = Data()
         for try await byte in bytes {
             try Task.checkCancellation()
-            guard data.count < limit else { throw DDNSError.invalidResponse }
+            guard data.count < limit else {
+                if succeeded { throw DDNSError.invalidResponse }
+                bytes.task.cancel(); break
+            }
             data.append(byte)
         }
         return HTTPResponse(data: data, status: response.statusCode,
@@ -48,10 +55,12 @@ public final class SystemHTTPTransport: HTTPTransport {
 }
 
 public struct PassContext: Sendable {
+    /// The longest a pass may run.
+    static let timeLimit = Duration.seconds(120)
     public var deadline: ContinuousClock.Instant
     public var validate: @Sendable () async throws -> Void
     public init(validate: @escaping @Sendable () async throws -> Void = {}) {
-        deadline = ContinuousClock.now.advanced(by: .seconds(120)); self.validate = validate
+        deadline = ContinuousClock.now.advanced(by: Self.timeLimit); self.validate = validate
     }
     public func check() async throws {
         try Task.checkCancellation()
@@ -79,14 +88,19 @@ func validateHTTP(_ response: HTTPResponse) throws {
                 if let date = formatter.date(from: value) { until = max(now.addingTimeInterval(1), date) }
             }
         }
-        throw DDNSError.rateLimited(until)
+        // No wait is longer than the longest update interval.
+        throw DDNSError.rateLimited(min(until, now.addingTimeInterval(Configuration.longestInterval)))
     }
-    if response.status == 401 || response.status == 403 { throw DDNSError.authentication }
     guard (200...299).contains(response.status) else { throw DDNSError.http(response.status) }
 }
 
 func isTransient(_ error: any Error) -> Bool {
-    if let error = error as? URLError { return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code) }
+    // `cannotFindHost` is how URLSession reports a failed name lookup, which is
+    // common for a moment after the network changes, just when a check runs.
+    if let error = error as? URLError {
+        return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                .notConnectedToInternet].contains(error.code)
+    }
     if case .http(let code) = error as? DDNSError { return (500...599).contains(code) }
     return false
 }

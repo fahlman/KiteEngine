@@ -7,33 +7,49 @@ public struct SharedStore: Sendable {
     public let directory: URL
     public init(directory: URL) throws {
         self.directory = directory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { throw DDNSError.storage }
     }
+    /// The settings before any are saved. Every read gives this one value, in the
+    /// app and the helper alike, so a new revision always means an edit.
+    private static let unsaved: Configuration = {
+        var configuration = Configuration()
+        configuration.revision = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        return configuration
+    }()
     public func configuration() throws -> Configuration {
-        let configuration = try read("Configuration.plist").map { try decode(Configuration.self, from: $0) } ?? Configuration()
-        return try configuration.validated()
+        guard let data = try read("Configuration.plist") else { return Self.unsaved }
+        // A newer version's settings may not decode, so ask for their version first.
+        guard try decode(SchemaVersion.self, from: data).schemaVersion == Self.unsaved.schemaVersion else {
+            throw DDNSError.unsupportedSchema
+        }
+        return try decode(Configuration.self, from: data).validated()
     }
     public func status() throws -> UpdateStatus {
         guard let data = try read("Status.plist") else { return UpdateStatus() }
-        // A newer version's file is kept and not read.
-        let version = try decode(SchemaVersion.self, from: data).schemaVersion
-        if version < UpdateStatus.currentSchema { return olderStatus(data) }
-        guard version == UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
-        return try decode(UpdateStatus.self, from: data)
+        // A newer version's file is kept and not read. One with no version in it
+        // is damaged, not newer.
+        let version = (try? decode(SchemaVersion.self, from: data))?.schemaVersion ?? 0
+        guard version <= UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
+        if version == UpdateStatus.currentSchema, let status = try? decode(UpdateStatus.self, from: data) { return status }
+        return guardsOnly(data)
     }
     /// A file from an older version saved its summary and outcomes as English sentences,
-    /// which aren't read; the next check replaces them. Its scheduling guards are kept,
-    /// because every check must honor them: a server cooldown, a credential or settings
-    /// block, and the due date of the settings it last checked (Codex-F1, fahlman/Kite#5).
-    /// If even those can't be read, the file reads as no status.
-    private func olderStatus(_ data: Data) -> UpdateStatus {
+    /// which aren't read, and a damaged one can't be read whole. A status holds no settings,
+    /// so neither stops the checks; the next one replaces it. Its times are kept, because
+    /// every check must honor them: a server cooldown, and the due date of the settings it
+    /// last checked (Codex-F1, fahlman/Kite#5). A credential or settings block isn't kept.
+    /// The reason for it is lost, so checks would stop and nothing could say why. The next
+    /// due check finds the reason again, or that it's gone.
+    /// If even the times can't be read, the file reads as no status.
+    private func guardsOnly(_ data: Data) -> UpdateStatus {
         var status = UpdateStatus()
         guard let guards = try? decode(SchedulingGuards.self, from: data) else { return status }
         status.configurationRevision = guards.configurationRevision
         status.nextDue = guards.nextDue
         status.cooldownUntil = guards.cooldownUntil
-        status.blockedRevision = guards.blockedRevision
         return status
     }
     /// The fields that every status version so far saves with the same names and types.
@@ -41,9 +57,16 @@ public struct SharedStore: Sendable {
         var configurationRevision: UUID?
         var nextDue: Date?
         var cooldownUntil: Date?
-        var blockedRevision: UUID?
     }
-    public func save(_ configuration: Configuration) throws { try write(configuration.validated(), "Configuration.plist") }
+    /// Saves edited settings. It reads the saved settings and status first, and
+    /// changes nothing if either can't be read: a host that couldn't load them,
+    /// such as a newer version's, can't replace them with its own defaults
+    /// (fahlman/Kite#27). Hold `lock()` from reading the settings to saving them.
+    public func save(_ configuration: Configuration) throws {
+        _ = try self.configuration()
+        _ = try status()
+        try write(configuration.validated(), "Configuration.plist")
+    }
     public func save(_ status: UpdateStatus) throws { try write(status, "Status.plist") }
     private struct SchemaVersion: Decodable { var schemaVersion: Int }
     private func read(_ name: String) throws -> Data? {
@@ -59,8 +82,10 @@ public struct SharedStore: Sendable {
     }
     private func write<T: Encodable>(_ value: T, _ name: String) throws {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        let data = try encoder.encode(value)
-        try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+        do {
+            let data = try encoder.encode(value)
+            try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch { throw DDNSError.storage }
     }
     public func lock() throws -> RunLock { try RunLock(url: directory.appending(path: "Run.lock")) }
 }

@@ -30,8 +30,8 @@ public enum PassResult: Sendable {
     /// A pass ran on the current network and reached its result, whatever each
     /// record's outcome. So did one stopped by a credential problem or an
     /// ineligible network: a retry soon on the same network can't change either,
-    /// and each has its own way back, an edit or a manual check, or the network
-    /// observer's next change.
+    /// and each has its own way back: an edit or a manual check, the next due
+    /// check for a locked Keychain, or the network observer's next change.
     case completed(UpdateStatus, configuration: Configuration)
     /// No pass ran, and the saved status is unchanged.
     case skipped(UpdateStatus, because: Skip, configuration: Configuration)
@@ -55,9 +55,8 @@ public enum PassResult: Sendable {
 
     /// The saved configuration this check read under the lock. The status is
     /// judged against it, and so is the next check's timing, never against a
-    /// later read: a host's own copy can be older than the store's, and a new
-    /// installation's unsaved settings get a new revision at each read
-    /// (Codex-F6 and Codex-F7 on fahlman/Kite#19).
+    /// later read: a host's own copy can be older than the store's
+    /// (Codex-F6 on fahlman/Kite#19).
     public var configuration: Configuration {
         switch self {
         case .completed(_, let configuration), .skipped(_, _, let configuration), .coolingDown(_, _, let configuration),
@@ -85,10 +84,16 @@ public actor UpdateCoordinator {
     /// What a pass uses from outside the shared rules, so hosts and tests can
     /// replace each part. The host supplies the token; the engine stores none.
     public struct Dependencies: Sendable {
+        /// Reads the API token at the start of each pass. If none is saved, throw
+        /// `DDNSError.missingToken`: scheduled checks then wait for an edit or a
+        /// manual check. If the Keychain can't be read now, throw
+        /// `DDNSError.keychain` with its status: the next due check tries again.
         public var token: @Sendable () throws -> String
         /// Makes the transport for one pass; address discovery and Cloudflare share it.
         public var transport: @Sendable () -> any HTTPTransport
         public var now: @Sendable () -> Date
+        /// How long a pass may run. Only tests shorten it.
+        var timeLimit = PassContext.timeLimit
         public init(token: @escaping @Sendable () throws -> String,
                     transport: @escaping @Sendable () -> any HTTPTransport = { SystemHTTPTransport() },
                     now: @escaping @Sendable () -> Date = { Date() }) {
@@ -152,31 +157,34 @@ public actor UpdateCoordinator {
             if active?.task == joined.task { active = nil }
             return try await check(manual: manual, freshContext: freshContext)
         }
-        let task = Task {
-            try await withThrowingTaskGroup(of: PassResult.self) { group in
-                group.addTask { try await self.perform(manual: manual, freshContext: freshContext) }
-                group.addTask { try await Task.sleep(for: .seconds(120)); throw DDNSError.timeout }
-                defer { group.cancelAll() }
-                guard let result = try await group.next() else { throw DDNSError.timeout }
-                return result
-            }
-        }
+        let deadline = ContinuousClock.now.advanced(by: dependencies.timeLimit)
+        let task = Task { try await perform(manual: manual, freshContext: freshContext, deadline: deadline) }
+        // Running out of time cancels the pass, which saves that reason and
+        // returns it like any other.
+        let timer = Task { try await Task.sleep(until: deadline); task.cancel() }
         active = (request, task)
         // By the time this resumes, a request that joined this pass may have
         // started the next one, which stays.
-        defer { if active?.task == task { active = nil } }
+        defer { timer.cancel(); if active?.task == task { active = nil } }
         return try await task.value
     }
-    private func perform(manual: Bool, freshContext: Bool) async throws -> PassResult {
+    private func perform(manual: Bool, freshContext: Bool, deadline: ContinuousClock.Instant) async throws -> PassResult {
         let lock = try store.lock()
         defer { withExtendedLifetime(lock) {} }
         let config = try store.configuration()
         var status = try store.status()
         guard await ownership(), role != .helper || config.backgroundUpdatesRequested else { return .skipped(status, because: .notOwner, configuration: config) }
         let now = dependencies.now()
-        if let until = status.cooldownUntil, until > now { return .coolingDown(status, until: until, configuration: config) }
-        if status.blockedRevision == config.revision, !manual { return .skipped(status, because: .credentialBlock, configuration: config) }
-        if !manual, !freshContext, status.configurationRevision == config.revision, let due = status.nextDue, due > now { return .skipped(status, because: .notDue, configuration: config) }
+        if let hold = status.hold(configuration: config, manual: manual, fresh: freshContext, now: now) {
+            return switch hold {
+            case .serverLimit(let until): .coolingDown(status, until: until, configuration: config)
+            case .credentialBlock: .skipped(status, because: .credentialBlock, configuration: config)
+            case .notDue: .skipped(status, because: .notDue, configuration: config)
+            }
+        }
+        // Until this pass ends, the saved status stays the last one's, plus the
+        // writes this one confirms.
+        var saved = status
         let records = config.records.filter(\.enabled)
         status.configurationRevision = config.revision; status.runID = UUID()
         status.lastCheck = now; status.outcomes = []; status.cooldownUntil = nil
@@ -188,10 +196,11 @@ public actor UpdateCoordinator {
         do {
             let types = Set(records.map(\.type))
             let generation = try await network.context(policy: config.networkPolicy, types: types)
-            let context = PassContext { [network, ownership] in
+            var context = PassContext { [network, ownership] in
                 guard await ownership() else { throw DDNSError.networkChanged }
                 try await network.validate(generation, policy: config.networkPolicy, types: types)
             }
+            context.deadline = deadline
             let token = try dependencies.token()
             let transport = dependencies.transport()
             let client = CloudflareClient(token: token, transport: transport)
@@ -205,23 +214,49 @@ public actor UpdateCoordinator {
                 } catch is CancellationError { throw CancellationError() }
                 catch { addresses[type] = .failure(DDNSError(error)) }
             }
+            // A token can work in one zone and not in another, so a refusal ends
+            // the work in its zone, and the pass only once every zone refused.
+            let zones = Set(records.map(\.zoneID))
+            var askedZones: Set<String> = [], refusedZones: Set<String> = []
             for record in records {
                 do {
                     try await context.check()
+                    guard !refusedZones.contains(record.zoneID) else { throw DDNSError.authentication }
                     guard let observation = addresses[record.type] else { throw DDNSError.invalidAddress }
+                    let firstInZone = askedZones.insert(record.zoneID).inserted
+                    if case .failure = observation, firstInZone, zones.count > 1 {
+                        // Nothing can be written without an address, but until this
+                        // zone is asked, a token that every zone refuses would look
+                        // like one that only some refuse.
+                        try await client.checkRecordAccess(record, context: context)
+                    }
                     let outcome = try await client.update(record, address: observation.get(), dryRun: config.dryRun, context: context)
                     status.outcomes.append(outcome)
-                    if outcome.kind == .updated { status.lastUpdate = dependencies.now() }
-                    // Preserve confirmed writes even if a subsequent record fails or the process exits.
-                    try store.save(status)
+                    if outcome.kind == .updated {
+                        let updated = dependencies.now()
+                        status.lastUpdate = updated
+                        // Preserve confirmed writes even if a subsequent record fails or the process exits.
+                        // A failed save isn't this record's failure, so its result stands and the pass
+                        // goes on. The save that ends the pass reports the problem if it lasts.
+                        saved.confirm(outcome, at: updated)
+                        try? store.save(saved)
+                    }
                 } catch let error as DDNSError {
                     status.outcomes.append(RecordOutcome(id: record.id, result: .failed(error)))
                     switch error {
-                    case .rateLimited, .authentication, .networkChanged, .timeout: throw error
+                    case .rateLimited, .networkChanged, .paused, .timeout: throw error
+                    case .authentication:
+                        refusedZones.insert(record.zoneID)
+                        if refusedZones == zones { throw error }
                     default: break
                     }
-                } catch is CancellationError { throw CancellationError() }
-                catch { status.outcomes.append(RecordOutcome(id: record.id, result: .failed(DDNSError(error)))) }
+                } catch {
+                    // Cancelling the pass ends its request with the transport's own
+                    // error, `URLError.cancelled` from URLSession. That stops the
+                    // pass; it isn't this record's failure.
+                    try Task.checkCancellation()
+                    status.outcomes.append(RecordOutcome(id: record.id, result: .failed(DDNSError(error))))
+                }
             }
             let failed = status.outcomes.filter { $0.kind == .failed }.count
             if failed == 0 {
@@ -229,8 +264,13 @@ public actor UpdateCoordinator {
                 status.summary = config.dryRun ? .previewComplete : .allMatch
             } else { status.summary = .needAttention(failed: failed, of: records.count) }
         } catch {
-            let reason = DDNSError(error)
+            let ranOut = error is CancellationError && ContinuousClock.now >= deadline
+            let reason = ranOut ? DDNSError.timeout : DDNSError(error)
             status.summary = .stopped(reason)
+            // The host stopped this pass, so the next check may run as soon as the host
+            // wants one. A pass that ran out of time waits for the interval as usual,
+            // or a slow server would get one pass after another.
+            if reason == .cancelled { status.nextDue = now }
             let finished = Set(status.outcomes.map(\.id))
             status.outcomes += records.filter { !finished.contains($0.id) }.map {
                 RecordOutcome(id: $0.id, result: .notCompleted(reason))
@@ -239,7 +279,9 @@ public actor UpdateCoordinator {
                 status.cooldownUntil = until; status.nextDue = max(status.nextDue ?? until, until)
             }
             switch reason {
-            case .authentication, .missingToken, .invalidConfiguration, .keychain: status.blockedRevision = config.revision
+            // Not `.keychain`: a locked Keychain opens again without an edit, and
+            // the next check that finds it locked sends nothing.
+            case .authentication, .missingToken, .invalidConfiguration: status.blockedRevision = config.revision
             default: break
             }
         }

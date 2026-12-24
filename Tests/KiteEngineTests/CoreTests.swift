@@ -13,6 +13,21 @@ import Testing
         var duplicate = configuration; duplicate.records = [record(), record()]
         #expect(throws: DDNSError.self) { try duplicate.validated() }
     }
+    /// A new installation reads its settings many times before the first save. A
+    /// host that reloads them, in either process, mustn't see that as an edit.
+    @Test func unsavedSettingsReadAsOneValue() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let unsaved = try store.configuration()
+        #expect(try store.configuration() == unsaved)
+        // The app and the helper are separate processes, so the revision is fixed.
+        #expect(unsaved.revision.uuidString == "00000000-0000-0000-0000-000000000000")
+        #expect(unsaved.records.isEmpty && !unsaved.backgroundUpdatesRequested)
+        var saved = unsaved; saved.revision = UUID()
+        try store.save(saved)
+        #expect(try store.configuration() == saved)
+    }
     @Test func namesAndIDNA() throws {
         #expect(try DNSName.normalize("HOME.Example.COM.") == "home.example.com")
         #expect(try DNSName.normalize("bücher.example") == "xn--bcher-kva.example")
@@ -32,8 +47,29 @@ import Testing
         config.schemaVersion = 99
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         let future = try encoder.encode(config); try future.write(to: url)
-        #expect(throws: DDNSError.self) { try store.configuration() }
+        #expect(throws: DDNSError.unsupportedSchema) { try store.configuration() }
         #expect(try Data(contentsOf: url) == future)
+        // A newer version may also have changed the fields this one would read.
+        let changed: [String: Any] = ["schemaVersion": 2, "records": "elsewhere"]
+        try PropertyListSerialization.data(fromPropertyList: changed, format: .binary, options: 0).write(to: url)
+        #expect(throws: DDNSError.unsupportedSchema) { try store.configuration() }
+        // Settings with no version are damaged, not newer.
+        try PropertyListSerialization.data(fromPropertyList: ["records": [Any]()], format: .binary, options: 0).write(to: url)
+        #expect(throws: DDNSError.storage) { try store.configuration() }
+    }
+    /// A host shows `.storage` as a problem with the saved settings. The file
+    /// system's own error would reach it as `.unexpected`.
+    @Test func failedSavesAreStorageProblems() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        // Both files can still be read, as not saved yet, so only the writes fail.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        #expect(throws: DDNSError.storage) { try store.save(Configuration()) }
+        #expect(throws: DDNSError.storage) { try store.save(UpdateStatus()) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let file = directory.appending(path: "file"); try Data().write(to: file)
+        #expect(throws: DDNSError.storage) { try SharedStore(directory: file.appending(path: "store")) }
     }
     @Test func designatedNetworkPersistsAndNeedsARouter() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -45,6 +81,40 @@ import Testing
         #expect(try store.configuration() == config)
         config.networkPolicy = .designated(NetworkBinding(kind: .ethernet, interface: "en0", routerHardwareAddress: ""))
         #expect(throws: DDNSError.self) { try config.validated() }
+    }
+    /// The connection, the interface and the router must all match.
+    @Test func onlyTheDesignatedNetworkIsAllowed() throws {
+        let home = NetworkBinding(kind: .wifi, interface: "en0", routerHardwareAddress: "aa:bb:cc:dd:ee:ff")
+        var otherKind = home, otherInterface = home, otherRouter = home
+        otherKind.kind = .ethernet; otherInterface.interface = "en1"; otherRouter.routerHardwareAddress = "aa:bb:cc:dd:ee:00"
+        try NetworkPolicy.designated(home).check(home)
+        for elsewhere in [otherKind, otherInterface, otherRouter] {
+            #expect(throws: DDNSError.paused(.awayFromDesignatedNetwork)) { try NetworkPolicy.designated(home).check(elsewhere) }
+        }
+        // Without a designated network, the current one isn't looked up at all.
+        func unknown() throws -> NetworkBinding { throw DDNSError.paused(.unidentifiedRouter) }
+        try NetworkPolicy.followCurrent.check(unknown())
+    }
+    enum Unreadable: CaseIterable, Sendable { case newerSettings, damagedSettings, newerStatus }
+    /// Settings that a host couldn't load are never saved over, and nor are good
+    /// ones beside a status it couldn't load, since it may have shown neither.
+    @Test(arguments: Unreadable.allCases) func settingsThatCannotBeLoadedAreKept(_ file: Unreadable) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var config = Configuration(); config.records = [record()]
+        try store.save(config)
+        let settings = directory.appending(path: "Configuration.plist"), encoder = PropertyListEncoder()
+        switch file {
+        case .newerSettings: config.schemaVersion += 1; try encoder.encode(config).write(to: settings)
+        case .damagedSettings: try Data("not settings".utf8).write(to: settings)
+        case .newerStatus:
+            var status = UpdateStatus(); status.schemaVersion += 1
+            try encoder.encode(status).write(to: directory.appending(path: "Status.plist"))
+        }
+        let saved = try Data(contentsOf: settings)
+        #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) { try store.save(Configuration()) }
+        #expect(try Data(contentsOf: settings) == saved)
     }
     @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -72,6 +142,28 @@ import Testing
         #expect(try Data(contentsOf: url) == future)
     }
 
+    /// A damaged status holds no settings, so it can't stop the checks until
+    /// someone deletes it. A server's limit in it still counts if it can be read.
+    @Test func damagedStatusReadsAsNoStatus() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let url = directory.appending(path: "Status.plist"), limit = Date(timeIntervalSince1970: 1_000)
+        let damaged: [String: Any] = ["schemaVersion": UpdateStatus.currentSchema, "summary": 7, "outcomes": [Any](), "cooldownUntil": limit]
+        let files = [Data(), Data("not a status".utf8),
+                     try PropertyListSerialization.data(fromPropertyList: damaged, format: .binary, options: 0)]
+        for (file, cooldown) in zip(files, [nil, nil, limit]) {
+            try file.write(to: url)
+            let status = try store.status()
+            #expect(status.summary == .gettingStarted && status.outcomes.isEmpty && status.lastCheck == nil)
+            #expect(status.cooldownUntil == cooldown)
+        }
+        // A file that can't be read at all may be good, so it isn't replaced.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        #expect(throws: DDNSError.storage) { try store.status() }
+    }
+
     @Test func blockedScheduleDoesNotPollAnExpiredDueDate() {
         let now = Date(timeIntervalSince1970: 1_000)
         let configuration = Configuration()
@@ -86,6 +178,23 @@ import Testing
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 7_200)
         status.cooldownUntil = nil
         #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+    }
+
+    /// Times that a later clock saved hold back neither a check nor the wait
+    /// before one. A credential block isn't a time, so it stays.
+    @Test func timesFromALaterClockDontCount() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let configuration = Configuration()
+        var status = UpdateStatus()
+        status.configurationRevision = configuration.revision
+        status.lastCheck = now.addingTimeInterval(86_400)
+        status.nextDue = now.addingTimeInterval(86_700)
+        status.cooldownUntil = now.addingTimeInterval(87_000)
+        #expect(status.hold(configuration: configuration, now: now) == nil)
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 1)
+        status.blockedRevision = configuration.revision
+        #expect(status.hold(configuration: configuration, now: now) == .credentialBlock)
+        #expect(status.scheduledDelay(configuration: configuration, now: now) == 300)
     }
 
     /// Codex-F6 on fahlman/Kite#19: a status's due date counts only for the
@@ -139,6 +248,13 @@ import Testing
         #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(requests.first?.url?.host() == "api.ipify.org")
     }
+    /// Name lookup can fail for a moment after the network changes.
+    @Test func failedNameLookupIsRetried() async throws {
+        let http = FixtureTransport([.failure(URLError(.cannotFindHost)), .success(HTTPResponse(data: Data("1.1.1.1".utf8)))])
+        let result = try await IPDiscovery(transport: http).address(for: .A, context: PassContext())
+        #expect(result.text == "1.1.1.1")
+        #expect(await http.requests.count == 2)
+    }
 }
 
 @Suite struct CloudflareTests {
@@ -175,6 +291,71 @@ import Testing
         }
         #expect(await http.requests.allSatisfy { $0.httpMethod == "GET" })
     }
+    /// One record is written only if the reply shows that it's the only match.
+    /// These replies hold one record, but their page details don't agree with
+    /// that, or with the page asked for.
+    @Test(arguments: [
+        #""result_info":{"page":1,"total_pages":1,"count":1,"total_count":2}"#,
+        #""result_info":{"page":1,"total_pages":1,"count":2,"total_count":1}"#,
+        #""result_info":{"page":2,"total_pages":2,"count":1,"total_count":1}"#,
+        #""result_info":{"page":1,"total_pages":0,"count":1,"total_count":1}"#,
+        #""result_info":{"page":1,"total_pages":1,"count":1,"total_count":0}"#,
+        #""messages":[]"#])
+    func incompleteListNeverWrites(details: String) async throws {
+        let reply = Data("{\"success\":true,\"result\":[\(wireRecord("8.8.8.8"))],\(details)}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: reply))])
+        await #expect(throws: DDNSError.invalidResponse) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    /// A listed record with another name or type, or an ID that isn't one, isn't
+    /// the configured record.
+    @Test(arguments: [
+        wireRecord("8.8.8.8", name: "other.example.com"),
+        wireRecord("8.8.8.8", id: "../zones"),
+        wireRecord("8.8.8.8").replacing("\"type\":\"A\"", with: "\"type\":\"CNAME\"")])
+    func anotherRecordIsNeverWritten(listed: String) async throws {
+        let reply = Data("{\"success\":true,\"result\":[\(listed)],\"result_info\":{\"page\":1,\"total_pages\":1,\"count\":1,\"total_count\":1}}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: reply))])
+        await #expect(throws: DDNSError.identityChanged) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET"])
+    }
+    /// A write counts as an update only if the reply shows the same record with
+    /// the new address.
+    @Test(arguments: [
+        (single(content: "1.1.1.1", id: String(repeating: "c", count: 32)), DDNSError.identityChanged),
+        (single(content: "1.1.1.1", name: "other.example.com"), .identityChanged),
+        (single(content: "8.8.8.8"), .invalidResponse)])
+    func unconfirmedWriteIsNotAnUpdate(reply: HTTPResponse, reason: DDNSError) async throws {
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .success(reply)])
+        await #expect(throws: reason) {
+            try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+        }
+        #expect(await http.requests.map(\.httpMethod) == ["GET", "PATCH"])
+    }
+    /// A write whose reply was lost is sent again only to the record it was for,
+    /// and only after reading that the record still has the old address.
+    @Test(arguments: [true, false]) func lostWriteIsRetriedOnlyOnTheSameRecord(same: Bool) async throws {
+        let current = same ? single(content: "8.8.8.8") : single(content: "8.8.8.8", id: String(repeating: "c", count: 32))
+        let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.networkConnectionLost)),
+                                     .success(current), .success(single(content: "1.1.1.1"))])
+        let client = CloudflareClient(token: "fixture", transport: http)
+        if same {
+            let result = try await client.update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+            #expect(result.result == .updated)
+        } else {
+            await #expect(throws: DDNSError.identityChanged) {
+                try await client.update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
+            }
+        }
+        let requests = await http.requests
+        #expect(requests.filter { $0.httpMethod == "PATCH" }.count == (same ? 2 : 1))
+        // After the listing, every request names the record it was for.
+        #expect(requests.dropFirst().allSatisfy { $0.url?.lastPathComponent == String(repeating: "b", count: 32) })
+    }
     @Test func mutationTimeoutReadsBackBeforeRetry() async throws {
         let http = FixtureTransport([.success(list(content: "8.8.8.8")), .failure(URLError(.timedOut)), .success(single(content: "1.1.1.1"))])
         let result = try await CloudflareClient(token: "fixture", transport: http).update(record(), address: IPAddress("1.1.1.1", type: .A), dryRun: false, context: PassContext())
@@ -207,9 +388,25 @@ import Testing
         }
         #expect(await http.requests.map(\.httpMethod) == ["GET"])
     }
+    /// Cloudflare answers 400, not 401, for a token it can't read. Any other 400
+    /// is about the request, not the token.
+    @Test(arguments: [(6003, DDNSError.authentication), (9106, .authentication), (9005, .http(400))])
+    func unreadableTokenIsRejected(code: Int, reason: DDNSError) async throws {
+        let body = Data("{\"success\":false,\"errors\":[{\"code\":\(code),\"message\":\"fixture\"}],\"messages\":[],\"result\":null}".utf8)
+        let http = FixtureTransport([.success(HTTPResponse(data: body, status: 400))])
+        await #expect(throws: reason) {
+            try await CloudflareClient(token: "cut", transport: http).checkRecordAccess(record(), context: PassContext())
+        }
+    }
     @Test func serverCooldownIsNotClampedToLocalRetryLimit() throws {
         do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: "7200")); Issue.record("Expected cooldown") }
         catch DDNSError.rateLimited(let until) { #expect(until.timeIntervalSinceNow > 7100) }
+    }
+    /// The wait a server asks for is capped at the longest update interval.
+    @Test(arguments: ["172800", "99999999999", "Fri, 31 Dec 9999 23:59:59 GMT"])
+    func retryAfterIsCapped(retryAfter: String) throws {
+        do { try validateHTTP(HTTPResponse(data: Data(), status: 429, retryAfter: retryAfter)); Issue.record("Expected cooldown") }
+        catch DDNSError.rateLimited(let until) { #expect((86_300...86_400).contains(until.timeIntervalSinceNow)) }
     }
 }
 
@@ -237,6 +434,48 @@ import Testing
     }
 }
 
+// `Dependencies.timeLimit` is internal, so this lives here too.
+@Suite struct PassTimeLimitTests {
+    /// A pass that runs out of time saves that as its reason, and returns it as
+    /// interrupted, so a pending network change stays pending. Here its only
+    /// record's request is the one stopped, which must not count as a failed
+    /// connection.
+    @Test func passOutOfTimeIsInterrupted() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var configuration = Configuration(); configuration.records = [record()]
+        try store.save(configuration)
+        var dependencies = UpdateCoordinator.Dependencies(token: { "fixture" }, transport: { SilentTransport() })
+        dependencies.timeLimit = .milliseconds(500)
+        let coordinator = UpdateCoordinator(store: store, network: AnyNetwork(), role: .app, dependencies: dependencies, ownership: { true })
+        let result = try await coordinator.check()
+        #expect(result.kind == .interrupted)
+        #expect(result.status.summary == .stopped(.timeout))
+        let saved = try store.status()
+        #expect(saved.summary == .stopped(.timeout) && saved.outcomes.map(\.result) == [.notCompleted(.timeout)])
+        // The interval follows, so a slow server doesn't get one pass after another.
+        let due = try #require(saved.nextDue), checked = try #require(saved.lastCheck)
+        #expect(due > checked)
+    }
+
+    /// Gives an address, but Cloudflare never answers. That request ends only when
+    /// its pass is cancelled, and with the error URLSession gives then.
+    private struct SilentTransport: HTTPTransport {
+        func send(_ request: URLRequest, limit: Int) async throws -> HTTPResponse {
+            guard request.url?.host() == "api.cloudflare.com" else { return HTTPResponse(data: Data("8.8.8.8".utf8)) }
+            do { try await Task.sleep(for: .seconds(600)) } catch { throw URLError(.cancelled) }
+            throw DDNSError.invalidResponse
+        }
+    }
+    /// Always eligible, and never changes.
+    private struct AnyNetwork: NetworkEligibility {
+        private let generation = UUID()
+        func context(policy: NetworkPolicy, types: Set<RecordType>) -> UUID { generation }
+        func validate(_ expected: UUID, policy: NetworkPolicy, types: Set<RecordType>) {}
+    }
+}
+
 @Suite struct ProcessLockTests {
     @Test func anotherProcessCannotEnterAndCrashReleasesLock() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -246,7 +485,7 @@ import Testing
         let holder = Bundle(for: TestBundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "KiteEngineTestLockHolder")
         let process = Process(); let output = Pipe(); let input = Pipe()
         process.executableURL = holder
-        process.arguments = [directory.appending(path: "Run.lock").path]
+        process.arguments = [directory.path]
         process.standardOutput = output; process.standardInput = input
         try process.run()
         defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }

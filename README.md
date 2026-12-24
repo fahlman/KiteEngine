@@ -33,6 +33,14 @@ macOS 27.3 or later on Apple silicon, built with Xcode 27.3. The package has
 no dependencies. In a sandboxed app, the engine needs outgoing network access
 (`com.apple.security.network.client`).
 
+To limit updates to a designated network, every process that runs checks or
+reads the current network, a background helper included, also needs the Network
+Topology Observation capability
+(`com.apple.developer.networking.topology-observation`). It's a restricted
+entitlement, so each of them needs a provisioning profile that grants it. Without
+the capability, macOS hides the router's hardware address, so no network can be
+recognized and every check is held back. A limit you never turn on needs nothing.
+
 ## Using it
 
 Add the package pinned to an exact commit:
@@ -67,19 +75,13 @@ final class Updates {
             ownership: { true })                // whether this process may update now
         self.store = store; self.network = network; self.coordinator = coordinator
         scheduler = CheckScheduler(
-            check: { [weak self] manual, fresh in
-                // `fresh` is true while a network change is pending.
-                let result = try await coordinator.check(manual: manual, freshContext: fresh)
-                try Task.checkCancellation()    // a newer request replaced this check
-                self?.status = result.status
-                return .checked(result)
-            },
+            coordinator: coordinator,
             // The engine's rule for a process that runs its own checks, as
             // Kite's helper does: the due date in the status this check
             // returned, judged by the settings it read, or a retry soon if
             // the check threw.
             delay: { outcome in CheckScheduler.helperDelay(after: outcome) },
-            cancelPass: { await coordinator.cancel() })
+            onResult: { [weak self] result in self?.status = result.status })
     }
 
     /// The first network path arrives as a change, which brings a fresh check.
@@ -148,16 +150,23 @@ The example keeps the engine's rules for your app:
   change, the observer takes in no newer one, so a check run inside it could
   still write the previous connection's address. The callback only calls
   `networkChanged()`, which stops the running pass and plans a check.
-- **Return the coordinator's result.** The scheduler keeps a network change
-  pending until a pass on the new network completes. Until then, it asks for
-  fresh checks, which run even if the next check isn't due yet. A failed save, a
-  busy lock, a server cooldown or a newer request leaves the change pending, and
-  after a server limit the scheduler retries no sooner than the server allows,
-  waiting longer if limits repeat. Pass `fresh` on as `freshContext`, and return
-  the result as `.checked(result)` so the scheduler knows how the pass ended.
-- **Show only current results.** When a newer request replaces a check, the
-  scheduler cancels the check's task, and what it learned is out of date. Check
-  for cancellation before you show it.
+- **Let the scheduler run the coordinator.** Given the coordinator, it passes each
+  check on to it, and stops the running pass when a newer request needs that. It
+  keeps a network change pending until a pass on the new network completes. Until
+  then, it asks for fresh checks, which run even if the next check isn't due yet.
+  A failed save, a busy lock, a server cooldown or a newer request leaves the
+  change pending, and after a server limit the scheduler retries no sooner than
+  the server allows, waiting longer if limits repeat.
+- **Ask another process only through your own `check`.** If another process
+  sometimes checks instead, as with Kite's app and its helper, use the initializer
+  that takes a `check` closure. When it checks here, pass `fresh` on as
+  `freshContext` and return the result as `.checked(result)`, so the scheduler
+  knows how the pass ended. When it asks the other process, return `.delegated`.
+  `onResult` never gets that process's answer, so call
+  `Task.checkCancellation()` before you show it: a newer request cancels the
+  check, and its answer is then out of date.
+- **Show results from `onResult`.** When a newer request replaces a check, what
+  that check learned is out of date, so the scheduler doesn't pass it on.
 - **Capture weakly, and keep your object.** The observer keeps your callback, and
   the scheduler keeps its closures, so capture your own object weakly in them. A
   network callback that strongly holds the observer, the coordinator (which
@@ -173,7 +182,9 @@ The example keeps the engine's rules for your app:
   or another. The new `revision` keeps a block or due date saved for the old
   settings from holding back the new ones. `lock()` throws `DDNSError.busy`
   while another process checks; try again shortly. Stop the scheduler before
-  the save, and plan the next check after the lock is released.
+  the save, and plan the next check after the lock is released. `save(_:)`
+  changes nothing and throws if the saved settings or status can't be read, as
+  when a newer version wrote them, so your defaults never replace them.
 - **Wait until the next check is due.** Your `delay` closure returns the wait
   before an ordinary check. `CheckScheduler.helperDelay(after:)` takes it from
   the check itself: the status it returned, judged by the settings it read under
@@ -182,6 +193,17 @@ The example keeps the engine's rules for your app:
   at once, after any server limit. A new installation, with no settings saved,
   waits an interval. After a check that threw, it retries after
   `CheckScheduler.pendingRetry` instead.
+- **Ask the status what holds checks back.** `UpdateStatus.hold(configuration:)`
+  says whether it's the server's limit, a credential block or the due date, and
+  when a limit or due date ends. Pass `manual: true` for what you start because
+  the user asked, such as a manual check or a token test: only the server's limit
+  holds that back. Don't compare the saved dates yourself. After the Mac's clock
+  is set back, the ones the later clock saved no longer count.
+- **Say why the token can't be read.** Your `token` closure throws
+  `DDNSError.missingToken` when no token is saved. Scheduled checks then wait for
+  an edit or a manual check, as they do when Cloudflare rejects the token. It
+  throws `DDNSError.keychain` with the Keychain's status when the Keychain can't
+  be read, such as while it's locked, and the next due check tries again.
 
 When the Mac goes to sleep, `setSleeping(true)` runs your callback like a
 network change, which stops a running pass. Checks make no requests until

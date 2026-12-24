@@ -20,11 +20,17 @@ public final class CheckScheduler {
     }
     /// Runs one check. `fresh` lets a scheduled check run before it's due. The
     /// scheduler cancels the check's task when a newer request replaces it; by
-    /// then the check's result is out of date, so it shouldn't show it.
+    /// then what the check learns is out of date, so it shouldn't show it. A
+    /// pass's result is better shown from `OnResult`, which never gets an old one.
     public typealias Check = @MainActor (_ manual: Bool, _ fresh: Bool) async throws -> Outcome
     /// The host's wait before its next check, given what the last one did, or
-    /// nil if it threw.
+    /// nil if it threw. Take the wait from `outcome`: `OnResult` runs after this,
+    /// so whatever it updates still shows the check before.
     public typealias Delay = @MainActor (_ outcome: Outcome?) -> TimeInterval
+    /// Shows the result of a pass this process asked for. It runs once for each
+    /// check that returned one, unless a newer request replaced the check. A
+    /// request the host makes here decides what comes next, as any other does.
+    public typealias OnResult = @MainActor (_ result: PassResult) -> Void
 
     /// While a network change is pending, the longest wait before retrying a
     /// check that was interrupted or failed. It's also the first step of the
@@ -47,6 +53,7 @@ public final class CheckScheduler {
     private let check: Check
     private let delay: Delay
     private let cancelPass: @MainActor () async -> Void
+    private let onResult: OnResult
     private let minimumDelay: TimeInterval
     private let sleep: @MainActor (TimeInterval) async throws -> Void
     private let now: @MainActor () -> Date
@@ -56,7 +63,27 @@ public final class CheckScheduler {
     /// a newer request came meanwhile, and leave what comes next to it.
     private var newest = 0
 
+    /// For a host that runs every check in this process: `coordinator` runs them,
+    /// and the scheduler tells it which are manual or fresh, learns how each pass
+    /// ended, and stops the running one when a newer request needs that. The other
+    /// parameters are those of the initializer below.
+    public convenience init(coordinator: UpdateCoordinator, delay: @escaping Delay,
+                            onResult: @escaping OnResult = { _ in },
+                            minimumDelay: TimeInterval = 1,
+                            sleep: @escaping @MainActor (TimeInterval) async throws -> Void = CheckScheduler.wait,
+                            now: @escaping @MainActor () -> Date = { Date() }) {
+        self.init(check: { manual, fresh in
+                      .checked(try await coordinator.check(manual: manual, freshContext: fresh))
+                  },
+                  delay: delay, cancelPass: { await coordinator.cancel() }, onResult: onResult,
+                  minimumDelay: minimumDelay, sleep: sleep, now: now)
+    }
+
+    /// For a host whose checks sometimes ask another process instead, as Kite's
+    /// app does.
     /// - Parameters:
+    ///   - check: passes `fresh` to the coordinator as `freshContext`, and returns
+    ///     its result as `.checked`, or `.delegated` if another process checks.
     ///   - cancelPass: stops this process's running pass, if any, and returns
     ///     once it has ended.
     ///   - minimumDelay: the shortest wait the host allows between a check and
@@ -65,10 +92,11 @@ public final class CheckScheduler {
     ///     replace it and `now` to control time.
     public init(check: @escaping Check, delay: @escaping Delay,
                 cancelPass: @escaping @MainActor () async -> Void,
+                onResult: @escaping OnResult = { _ in },
                 minimumDelay: TimeInterval = 1,
                 sleep: @escaping @MainActor (TimeInterval) async throws -> Void = CheckScheduler.wait,
                 now: @escaping @MainActor () -> Date = { Date() }) {
-        self.check = check; self.delay = delay; self.cancelPass = cancelPass
+        self.check = check; self.delay = delay; self.cancelPass = cancelPass; self.onResult = onResult
         self.minimumDelay = minimumDelay; self.sleep = sleep; self.now = now
     }
 
@@ -99,10 +127,12 @@ public final class CheckScheduler {
     /// change has a retry time, the check comes no sooner, so a path change, a
     /// save or a request from the other process can't start network work
     /// before the server and the back-off allow (Codex-F4 on fahlman/Kite#19).
+    /// No single wait is longer than the longest update interval. If a saved
+    /// limit is, the coordinator still holds the check that comes then.
     public func schedule(after seconds: TimeInterval) {
         let request = replace()
         let held = pending?.retry.map { $0.timeIntervalSince(now()) } ?? 0
-        let wait = max(seconds, held)
+        let wait = min(max(seconds, held), Configuration.longestInterval)
         planned = Task { [weak self] in
             guard let sleep = self?.sleep else { return }
             do { try await sleep(wait) } catch { return }
@@ -150,6 +180,12 @@ public final class CheckScheduler {
         guard request == newest else { return }
         let ordinary = delay(outcome)
         let next = changePending ? pendingWait(after: outcome, ordinary: ordinary) : ordinary
+        if case .checked(let result)? = outcome {
+            onResult(result)
+            // The host may have made a request there, such as a stop. That one
+            // decides what comes next.
+            guard request == newest else { return }
+        }
         schedule(after: max(minimumDelay, next))
     }
 
