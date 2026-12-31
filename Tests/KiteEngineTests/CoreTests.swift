@@ -116,6 +116,18 @@ import Testing
         #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) { try store.save(Configuration()) }
         #expect(try Data(contentsOf: settings) == saved)
     }
+    /// Checks go on while the screen is locked, so macOS must still open every file
+    /// that one needs. It opens those with this protection from the first unlock on.
+    @Test func filesCanBeOpenedWhileTheScreenIsLocked() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        try store.save(Configuration()); try store.save(UpdateStatus()); _ = try store.lock()
+        for name in ["Configuration.plist", "Status.plist", "Run.lock"] {
+            let file = try directory.appending(path: name).resourceValues(forKeys: [.fileProtectionKey])
+            #expect(file.fileProtection == .completeUntilFirstUserAuthentication, "\(name)")
+        }
+    }
     @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

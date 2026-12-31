@@ -18,7 +18,9 @@ interface, without Kite's menu bar design.
   on the new network completes.
 - Waits out Cloudflare's rate limits, and can limit updates to one designated
   network.
-- Keeps settings and status as property lists in a folder your app chooses.
+- Keeps settings and status as property lists in a folder your app chooses. They
+  can be read while the screen is locked, so checks go on then if your token can
+  be read too.
 
 Your app supplies the interface, the folder, and a zone-scoped Cloudflare API
 token with DNS editing permission. The engine stores no credentials, and it
