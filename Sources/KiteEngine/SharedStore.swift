@@ -83,7 +83,10 @@ public struct SharedStore: Sendable {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         do {
             let data = try encoder.encode(value)
-            try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+            // Nothing stricter: macOS can't open such a file while the screen is locked,
+            // and checks go on then. Neither file holds the token.
+            try data.write(to: directory.appending(path: name),
+                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { throw DDNSError.storage }
     }
     public func lock() throws -> RunLock { try RunLock(url: directory.appending(path: "Run.lock")) }
