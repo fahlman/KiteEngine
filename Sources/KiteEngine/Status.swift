@@ -32,8 +32,7 @@ public struct UpdateStatus: Codable, Sendable {
         case needAttention(failed: Int, of: Int)
         case stopped(DDNSError)
     }
-    /// Version 1, from development builds before fahlman/Kite#2's fixes, saved
-    /// English sentences; version 2 saves typed reasons.
+    /// It starts at 2, because development builds before the first release used 1.
     public static let currentSchema = 2
     public var schemaVersion = UpdateStatus.currentSchema
     public var configurationRevision: UUID?

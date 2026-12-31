@@ -33,16 +33,15 @@ public struct SharedStore: Sendable {
         // is damaged, not newer.
         let version = (try? decode(SchemaVersion.self, from: data))?.schemaVersion ?? 0
         guard version <= UpdateStatus.currentSchema else { throw DDNSError.unsupportedSchema }
-        if version == UpdateStatus.currentSchema, let status = try? decode(UpdateStatus.self, from: data) { return status }
-        return guardsOnly(data)
+        return (try? decode(UpdateStatus.self, from: data)) ?? guardsOnly(data)
     }
-    /// A file from an older version saved its summary and outcomes as English sentences,
-    /// which aren't read, and a damaged one can't be read whole. A status holds no settings,
-    /// so neither stops the checks; the next one replaces it. Its times are kept, because
-    /// every check must honor them: a server cooldown, and the due date of the settings it
-    /// last checked (Codex-F1, fahlman/Kite#5). A credential or settings block isn't kept.
-    /// The reason for it is lost, so checks would stop and nothing could say why. The next
-    /// due check finds the reason again, or that it's gone.
+    /// A file that can't be read whole is damaged, or has a reason in it that only a
+    /// newer version knows. A status holds no settings, so such a file doesn't stop the
+    /// checks; the next one replaces it. Its times are kept, because every check must
+    /// honor them: a server cooldown, and the due date of the settings it last checked
+    /// (Codex-F1, fahlman/Kite#5). A credential or settings block isn't kept. The reason
+    /// for it is lost, so checks would stop and nothing could say why. The next due check
+    /// finds the reason again, or that it's gone.
     /// If even the times can't be read, the file reads as no status.
     private func guardsOnly(_ data: Data) -> UpdateStatus {
         var status = UpdateStatus()
@@ -52,7 +51,7 @@ public struct SharedStore: Sendable {
         status.cooldownUntil = guards.cooldownUntil
         return status
     }
-    /// The fields that every status version so far saves with the same names and types.
+    /// The fields of a status that say when a check may run.
     private struct SchedulingGuards: Decodable {
         var configurationRevision: UUID?
         var nextDue: Date?
@@ -84,7 +83,10 @@ public struct SharedStore: Sendable {
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         do {
             let data = try encoder.encode(value)
-            try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtectionUnlessOpen])
+            // Nothing stricter: macOS can't open such a file while the screen is locked,
+            // and checks go on then. Neither file holds the token.
+            try data.write(to: directory.appending(path: name),
+                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { throw DDNSError.storage }
     }
     public func lock() throws -> RunLock { try RunLock(url: directory.appending(path: "Run.lock")) }
