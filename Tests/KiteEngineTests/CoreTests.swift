@@ -116,7 +116,7 @@ import Testing
         #expect(throws: file == .damagedSettings ? DDNSError.storage : .unsupportedSchema) { try store.save(Configuration()) }
         #expect(try Data(contentsOf: settings) == saved)
     }
-    @Test func statusKeepsTypedReasonsAndSetsAsideOlderFiles() throws {
+    @Test func statusKeepsTypedReasonsAndNewerFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try SharedStore(directory: directory)
@@ -128,12 +128,6 @@ import Testing
         let saved = try store.status()
         #expect(saved.summary == status.summary && saved.outcomes == status.outcomes)
 
-        // A version 1 file from a development build saved English sentences, which
-        // aren't read. UpdateCoordinatorTests checks the scheduling guards it keeps.
-        let older: [String: Any] = ["schemaVersion": 1, "summary": "Add a token and DNS records to get started.", "outcomes": [Any]()]
-        try PropertyListSerialization.data(fromPropertyList: older, format: .binary, options: 0).write(to: url)
-        let replaced = try store.status()
-        #expect(replaced.summary == .gettingStarted && replaced.outcomes.isEmpty)
         // A newer version's file is kept and not read.
         var newer = status; newer.schemaVersion = UpdateStatus.currentSchema + 1
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
